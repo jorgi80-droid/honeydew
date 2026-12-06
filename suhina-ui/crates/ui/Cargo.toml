@@ -1,0 +1,57 @@
+[package]
+name = "suhina-ui"
+description = "Suhina's user interface: views and widgets on top of the session's commands (egui)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+# The tests are one binary, tests/main.rs (it says why).
+autotests = false
+
+[dependencies]
+# The other Suhina processes running, for the trace (#1163).
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }  # MIT
+suhina-engine.workspace = true
+suhina-session.workspace = true
+suhina-plugins.workspace = true
+suhina-library.workspace = true
+suhina-media.workspace = true
+suhina-device-api.workspace = true
+suhina-device-sdk.workspace = true
+suhina-device-registry.workspace = true
+suhina-device-eq.workspace = true
+suhina-device-compressor.workspace = true
+suhina-dsp.workspace = true
+suhina-soundmap.workspace = true
+suhina-update.workspace = true
+suhina-style.workspace = true
+suhina-theme-package.workspace = true
+rustfft = "6.4"  # MIT OR Apache-2.0, pure Rust; the EQ panel's analyser bands
+serde_json.workspace = true
+base64.workspace = true
+memory-stats.workspace = true
+egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }  # MIT OR Apache-2.0; 0.37 moved the fonts egui bundled in 0.36 (default and emoji ones) behind this feature, the theme keeps them behind ours
+# The logo, drawn from its SVG paths.
+suhina-brand.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] } # MIT OR Apache-2.0; bounded user background decoding (PNG, JPEG, WebP)
+resvg = { version = "0.50", default-features = false, features = ["text"] } # MPL-2.0; static SVG skins with the bundled fonts, no system fonts or external resources
+
+
+[dev-dependencies]
+suhina-test-support.workspace = true
+egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }  # MIT OR Apache-2.0
+hound.workspace = true
+suhina-output.workspace = true  # tests that preview through a real audio device
+suhina-library.workspace = true
+
+[[test]]
+name = "main"
+path = "tests/main.rs"
+
+# The trace file is one per process.
+[[test]]
+name = "trace_actions"
+path = "tests/trace_actions.rs"
+
+[lints]
+workspace = true
