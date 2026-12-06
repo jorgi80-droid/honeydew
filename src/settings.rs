@@ -392,8 +392,8 @@ pub const ORIENTATIONS: [(&str, i32); 3] = [("Auto", 13), ("Portrait", 7), ("Lan
 
 impl Default for Settings {
     /// The fresh-install state: ghost notes, range labels, the count-in, the recording's metronome and the CPU and RAM
-    /// meters on, the latency toggle unset (shown ON, compensating), the other toggles off, `NATIVE`, `Classic Gray`
-    /// (the fallback theme), `100 %` and `Animation` `Full`. The metronome level is half way; the drum pads are locked.
+    /// meters on, the latency toggle unset (shown ON, compensating), the other toggles off, `NATIVE`, `Suhina Studio`
+    /// (theme 9, the redesign's theme), `100 %` and `Animation` `Full`. The metronome level is half way; the drum pads are locked.
     fn default() -> Self {
         Self {
             midi_device: ANY.to_owned(),
@@ -410,7 +410,7 @@ impl Default for Settings {
             count_in: true,
             rec_metronome: true,
             metronome_level: 0.5,
-            theme: 0,
+            theme: 9,
             custom_theme: String::new(),
             ui_scale: DEFAULT_UI_SCALE,
             animations: true,
@@ -952,7 +952,7 @@ mod tests {
         assert!(!d.key_names && !d.middle_c_is_c4 && !d.continuous_scroll);
         // `NATIVE`, `Classic Gray`, `100%`.
         assert_eq!(d.sound_mode, DEFAULT_SOUND_MODE);
-        assert_eq!(d.theme, 0);
+        assert_eq!(d.theme, 9);
         assert_eq!(d.ui_scale, 100);
         // `Animation`: `Full`.
         assert!(d.animations && d.inertia);

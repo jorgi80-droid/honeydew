@@ -249,7 +249,7 @@ impl RawTheme {
     }
 }
 
-/// The 9 built-in themes, in ID order 0..=8.
+/// The 10 built-in themes, in ID order 0..=9.
 pub fn builtin_themes() -> Vec<Theme> {
     // [background, controlFill, moduleFill, menuFill, text, accent]
     type Main = [u32; 6];
@@ -355,6 +355,19 @@ pub fn builtin_themes() -> Vec<Theme> {
             Some([0xFFFFFF, 0x000000, 0xCCCCCC, 0x7C7C7C]),
             Some([1.00, 0.6439, 1.00, 0.1303]),
         ),
+        // Suhina Studio (the redesign's design source, `suhina-ui/`): warm graphite in four lightness steps,
+        // iris accent in place of the orange. Token mapping: background = --window-background, controlFill =
+        // --control-background, moduleFill = --panel-background, menuFill = --control-hoverBackground, text =
+        // --text-primary, accent = --accent; the keys are the text/window pair, the disabled keys --text-hint
+        // and --border-strong. The options keep channel colours at Suhina's muted saturation and lightness,
+        // with full-strength playlist notes (Suhina draws clip marks in the full track colour).
+        row(
+            9,
+            "Suhina Studio",
+            [0x1D1C1A, 0x343330, 0x252421, 0x3F3D3A, 0xECE8E1, 0xA6A3FF],
+            Some([0xECE8E1, 0x1D1C1A, 0x85837E, 0x484642]),
+            Some([0.50, 0.60, 1.00, 0.15]),
+        ),
     ]
     .into_iter()
     .map(RawTheme::resolve)
@@ -365,7 +378,7 @@ pub fn builtin_themes() -> Vec<Theme> {
 /// there, and the `Theme:` list shows them after the built-ins.
 pub const THEMES_FOLDER: &str = "My Themes";
 /// The id a user theme is saved with, the first after the built-ins.
-pub const USER_THEME_ID: u32 = 9;
+pub const USER_THEME_ID: u32 = 10;
 
 /// The theme in the file `bytes` (`Load themes`, `Import`): what it leaves out falls back to the defaults, and a file
 /// without a name takes `stem`, its own. Not JSON, a colour that is no `RRGGBB`, or no colours or options at all, is
@@ -469,10 +482,11 @@ mod tests {
     #[test]
     fn builtins_are_numbered_in_order_and_unknown_id_is_classic_gray() {
         let themes = builtin_themes();
-        assert_eq!(themes.len(), 9);
+        assert_eq!(themes.len(), 10);
         assert!(themes.iter().enumerate().all(|(i, t)| t.id == i as u32));
         assert_eq!(themes[7].name, "High Contrast A");
-        assert_eq!(theme_by_id(9).id, 0);
+        assert_eq!(themes[9].name, "Suhina Studio");
+        assert_eq!(theme_by_id(10).id, 0);
         assert_eq!(theme_by_id(u32::MAX).name, "Classic Gray");
         // A theme that sets its own keys and options: Deep Purple.
         let deep = &themes[1];
