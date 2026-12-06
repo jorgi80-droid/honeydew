@@ -1,0 +1,203 @@
+/* Suhina Meadow, reduced to a few settings: most colors below follow them. */
+@property --paper { syntax: "<color>"; initial-value: #ECE9D8; label: "Paper"; group: "Colors"; }
+@property --tint { syntax: "<color>"; initial-value: #316AC5; label: "Accent"; group: "Colors"; }
+@property --glassiness { syntax: "<integer>"; initial-value: 48; label: "Glassiness"; group: "Material"; range: 0 90; step: 1; }
+@property --panel-clear { syntax: "<integer>"; initial-value: 15; label: "Panel transparency"; group: "Material"; range: 0 90; step: 1; }
+@property --browser-clear { syntax: "<integer>"; initial-value: 40; label: "Browser transparency"; group: "Material"; range: 0 90; step: 1; }
+:root {
+  --accent: var(--tint);
+  --automation-pin: var(--tint);
+  --border: color-mix(in oklab, var(--paper), black 21.7%);
+  --border-strong: #7F9DB9;
+  --browser-text-hint: color-mix(in oklab, color-mix(in oklab, var(--paper), var(--tint) 2%), black 42.9%);
+  --browser-text-primary: color-mix(in oklab, white, black 79.4%);
+  --browser-text-secondary: color-mix(in oklab, white, black 63.1%);
+  --browser-text-value: color-mix(in oklab, color-mix(in oklab, var(--paper), var(--tint) 79.2%), black 54.2%);
+  --control-activeBackground: color-mix(in oklab, color-mix(in oklab, var(--paper), var(--tint) 65.3%), white 63.6%);
+  --control-background: color-mix(in oklab, var(--paper), white 46.3%);
+  --control-hoverBackground: #FFF9D9;
+  --control-playingBackground: #D1E5BE;
+  --control-selectedBackground: var(--tint);
+  --grid-major: color-mix(in oklab, color-mix(in oklab, var(--paper), var(--tint) 0.6%), black 16.7%);
+  --grid-minor: color-mix(in oklab, color-mix(in oklab, var(--paper), white 32.8%), black 6.7%);
+  --meter-hot: #D4AB26;
+  --meter-normal: #35B52E;
+  --pan-background: white;
+  --pan-center: color-mix(in oklab, color-mix(in oklab, var(--paper), white 57.9%), black 29.3%);
+  --panel-background: color-mix(in srgb, var(--paper), transparent var(--panel-clear)%);
+  --panel-hoverBackground: #E4E0CB;
+  --recording: #D13D29;
+  --recording-background: #F0D1C6;
+  --selection: #E5A629;
+  --selection-background: color-mix(in srgb, var(--accent), white 60%);
+  --slot-empty: #8E9A99;
+  --text-hint: color-mix(in oklab, color-mix(in oklab, var(--paper), var(--tint) 2%), black 42.9%);
+  --text-inverse: white;
+  --text-onColorDark: color-mix(in oklab, white, black 79.8%);
+  --text-onColorLight: white;
+  --text-playing: #10290C;
+  --text-primary: color-mix(in oklab, white, black 79.8%);
+  --text-secondary: color-mix(in oklab, white, black 63.1%);
+  --text-value: color-mix(in oklab, color-mix(in oklab, var(--paper), var(--tint) 79.2%), black 54.2%);
+  --track-headerBackground: var(--paper);
+  --track-headerSelectedBackground: color-mix(in oklab, color-mix(in oklab, var(--paper), var(--tint) 60.5%), white 67.2%);
+  --track-mutedBackground: color-mix(in oklab, color-mix(in oklab, var(--paper), white 24%), black 9.5%);
+  --window-background: color-mix(in srgb, white 0.00%, transparent);
+}
+window { backdrop-image: url("background.png"); backdrop-opacity: 100; liquid: var(--glassiness) 24 12; }
+session { header-height: 24px; return-width: 80px; scene-width: 84px; slot-height: 24px; track-width: 92px; }
+
+/* Copyright (C) 2026 The Suhina contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Original classic desktop / paper theme over an original meadow image.
+ */
+@layer suhina-meadow {
+  window, session, arrangement {
+    background-color: transparent;
+    color: var(--text-primary);
+    /* The parts inside take the region's text color through its variables too (not
+       --text-value, which the fader caps' color mixes in). */
+    --text-primary: color-mix(in oklab, white, black 79.8%);
+    --text-secondary: var(--text-primary);
+    --text-hint: var(--text-primary);
+    --text-inverse: var(--text-primary);
+    --browser-text-primary: var(--text-primary);
+    --browser-text-secondary: var(--text-primary);
+    --browser-text-value: var(--text-primary);
+    --text-onColorDark: var(--text-primary);
+    --text-onColorLight: var(--text-primary);
+  }
+  application-bar, menu-bar, project-tabs {
+    /* Intentional transparency over this theme's private background PNG. */
+    background-color: transparent;
+    background-image: linear-gradient(color-mix(in srgb, #4293FF 90.20%, transparent), color-mix(in srgb, #1D68E5 85.10%, transparent) 45%, color-mix(in srgb, #0752CF 87.45%, transparent));
+    color: white;
+    border-color: #003CA8;
+  }
+  /* The menu bar's titles and the tabs' names take the bars' white, as the words in them did. */
+  menu-bar bar-item[kind="menu"], project-tabs label[kind="caption"] { color: white; }
+  toolbar, status-bar {
+    background-color: color-mix(in srgb, var(--paper), transparent var(--panel-clear)%);
+    color: var(--text-primary);
+    /* The parts inside take the region's text color through its variables too (not
+       --text-value, which the fader caps' color mixes in). */
+    --text-primary: color-mix(in oklab, white, black 79.8%);
+    --text-secondary: var(--text-primary);
+    --text-hint: var(--text-primary);
+    --text-value: var(--text-primary);
+    --text-inverse: var(--text-primary);
+    --browser-text-primary: var(--text-primary);
+    --browser-text-secondary: var(--text-primary);
+    --browser-text-value: var(--text-primary);
+    --text-onColorDark: var(--text-primary);
+    --text-onColorLight: var(--text-primary);
+  }
+  browser, detail, device-panel {
+    background-color: color-mix(in srgb, color-mix(in oklab, var(--paper), white 93.3%), transparent var(--browser-clear)%);
+    color: color-mix(in oklab, white, black 79.8%);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, white 73.33%, transparent), inset -1px 0 0 color-mix(in srgb, white 40.00%, transparent);
+    /* What the panel holds stays inside its light top and right edges. */
+    padding: 1px 1px 0 0;
+  }
+  track-header { background-color: transparent; background-image: linear-gradient(color-mix(in srgb, white 53.33%, transparent), color-mix(in srgb, var(--paper) 40.00%, transparent)); }
+  track-name { background-color: transparent; background-image: linear-gradient(color-mix(in srgb, white 46.67%, transparent), color-mix(in srgb, white 26.67%, transparent)); }
+  mixer {
+    /* Intentional transparency over this theme's private background PNG. */
+    background-color: transparent;
+    background-image: linear-gradient(120deg, color-mix(in srgb, white 43.92%, transparent), color-mix(in srgb, #DCEAFF 25.10%, transparent));
+    box-shadow: inset 1px 0 0 color-mix(in srgb, white 80.00%, transparent), inset -1px 0 0 color-mix(in srgb, #7F9DB9 46.67%, transparent);
+    /* The strips stay inside its edges. */
+    padding: 0 1px;
+  }
+  button { color: var(--text-primary); --text-primary: color-mix(in oklab, color-mix(in oklab, var(--paper), var(--tint) 79.2%), black 54.2%); --text-secondary: var(--text-primary); --text-hint: var(--text-primary); --text-value: var(--text-primary); --text-inverse: var(--text-primary); background-color: var(--paper); border-color: #7F9DB9; border-radius: 2px; }
+  button:hover { color: var(--text-primary); --text-primary: #003C74; --text-secondary: var(--text-primary); --text-hint: var(--text-primary); --text-value: var(--text-primary); --text-inverse: var(--text-primary); background-color: #FFF4C9; border-color: #E5A629; }
+  /* A figure shown as words takes the text color of the region it is in (not `--text-value`, which
+     the fader caps' color mixes in). */
+  label[kind="value"] { color: var(--text-primary); }
+  /* What the base sheet colors with `--text-value` or `--border-strong` inside the detail area
+     takes the region's text, as it did before the sheet gave it a color: the piano roll's ruler
+     numbers and the lines of its toolbar, a device's values. */
+  piano-roll ruler-number, piano-roll-toolbar separator[kind="bar"], device-control[kind="value"], device-canvas[kind="value"] { color: var(--text-primary); }
+  /* The lit fills of the toggles (Suhina's base sheet gives them, and this theme's rule for every
+     `button` overrides them: state them again). The text stays the button's. */
+  button[kind="toggle"][checked] { background-color: var(--control-selectedBackground); }
+  button[kind="toggle"][checked]:hover { background-color: color-mix(in srgb, var(--control-selectedBackground), white 20%); }
+  button[kind="solo"][checked] { background-color: var(--accent); }
+  button[kind="arm"][checked] { background-color: var(--recording-background); color: var(--recording); }
+  /* The lit looks of the Launcher's, the mixer's and the Arrangement's own switches, and the
+     automation shapes' fills (Suhina's base sheet gives them, and this theme's rule for every
+     `button` overrides them: state them again, as these switches showed them before). */
+  button[kind="shape"] { background-color: var(--window-background); }
+  button[kind="shape"]:hover { background-color: var(--control-hoverBackground); }
+  button[kind="monitor"][checked], button[kind="lanes"][checked], button[kind="shape"][checked] { background-color: var(--control-activeBackground); }
+  button[kind="metronome"][checked] { background-color: var(--control-activeBackground); color: var(--accent); }
+  button[kind="envelope"][checked] { background-color: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+  button[kind="record"][checked] { color: var(--recording); }
+  /* A send's pointer and value take the text color of the region it is in, as the other words do. */
+  send { color: var(--text-primary); }
+  /* A clip's gain figure takes the text color of the region it is in, as the other words do. */
+  clip-gain { color: var(--text-primary); }
+  /* The lit fill of the browser's filter chips, as the toggles'. */
+  button[kind="chip"][checked] { background-color: var(--control-selectedBackground); }
+  /* The detail area's and the browser's own lit and hovered buttons, which this theme's rule for
+     every `button` hides: a tag's ticked box, the "…" of the tags that did not fit under the
+     pointer, the piano roll's Focus switch while on. */
+  button[kind="tag-check"][checked] { background-color: var(--text-value); color: var(--window-background); }
+  button[kind="more"]:hover { background-color: var(--panel-hoverBackground); }
+  button[kind="focus"][checked] { background-color: var(--accent); }
+  /* The lit looks of the app's own switches and choices (Suhina's base sheet gives them, and this
+     theme's rule for every `button` overrides them: state them again): the key mapping's Map, a
+     part of a row of choices in Settings, a preset, a yes/no switch's track and a tick box. */
+  button[kind="map"][checked] { color: var(--accent); }
+  button[kind="option"][checked] { background-color: var(--control-selectedBackground); color: var(--text-inverse); }
+  button[kind="preset"][checked] { background-color: var(--control-activeBackground); color: inherit; }
+  button[kind="preset"][checked]:hover { background-color: var(--control-hoverBackground); }
+  button[kind="switch"][checked], button[kind="check"][checked] { background-color: var(--text-value); }
+  /* The buttons drawn as a menu's rows (a choice in a list, a section's row, a grid's widths) and
+     the browser's "…": no fill until hovered, the chosen one lit (this theme's rule for every
+     `button` overrides the base sheet's: state them again). */
+  button[kind="entry"], button[kind="more"] { background-color: transparent; }
+  button[kind="entry"]:hover { background-color: var(--control-hoverBackground); }
+  /* A dialog's main action keeps its accent edge. */
+  button[kind="primary"] { border-color: var(--accent); }
+  /* This theme gives every word one color, so it says how a row or button that cannot be used now
+     is dimmed, and which words read on the chosen row's fill. */
+  list-row[kind="menu"]:disabled, button:disabled { color: color-mix(in srgb, var(--text-primary) 45%, transparent); }
+  list-row[kind="menu"][selected], button[kind="entry"][checked] { background-color: var(--control-selectedBackground); color: white; }
+  knob { color: var(--tint); background-color: var(--paper); }
+  value, dropdown, dropdown-arrow, text-input { color: var(--text-primary); --text-primary: color-mix(in oklab, white, black 79.8%); --text-secondary: var(--text-primary); --text-hint: var(--text-primary); --text-value: var(--text-primary); --text-inverse: var(--text-primary); background-color: white; border-radius: 0px; }
+  text-input[kind="typed"] { background-color: var(--control-activeBackground); color: var(--text-value); }
+  fader-scale { color: color-mix(in oklab, color-mix(in oklab, var(--paper), var(--tint) 2.5%), black 48.8%); }
+  meter { background-color: color-mix(in oklab, var(--paper), white 91.3%); }
+  meter-vertical meter-level { background: linear-gradient(to top, #21A92B, #7CCE3E 76%, #E3C02C 91%, #D85430); }
+  meter-horizontal meter-level { background: linear-gradient(to right, #21A92B, #7CCE3E 76%, #E3C02C 91%, #D85430); }
+}
+
+/* The mixer strip's layout: no color band, the meter before the fader, the dB value over the
+   meter, and the pan as a knob. */
+mixer track-color { display: none; }
+mixer meter { order: -1; margin: 0 8px 0 0; }
+mixer fader-scale { margin: 0 6px 0 0; }
+#mixer-volume { margin-right: 6px; }
+#mixer-volume-readout { width: 30px; margin-right: 38px; }
+#mixer-pan { width: 24px; height: 24px; margin: 0 0 2px 25px; align-self: flex-start; }
+pan { appearance: knob; }
+
+/* Artwork. */
+icon[kind="arm"] { image: url("assets/arm.svg"); }
+button { image: url("assets/button.svg"); }
+icon[kind="cue"] { image: url("assets/cue.svg"); }
+icon[kind="folder"] { image: url("assets/folder.svg"); }
+fader-cap { image: url("assets/fader.cap.svg"); }
+fader-rail { image: url("assets/fader.rail.svg"); }
+knob-body { image: url("assets/knob.body.svg"); }
+knob-pointer { image: url("assets/knob.pointer.svg"); }
+meter { image: url("assets/meter.svg"); }
+icon[kind="play"] { image: url("assets/play.svg"); }
+icon[kind="record"] { image: url("assets/record.svg"); color: inherit; }
+icon[kind="solo"] { image: url("assets/solo.svg"); }
+icon[kind="stop"] { image: url("assets/stop.svg"); }
+icon[kind="audio"] { image: url("assets/track.audio.svg"); }
+track-header { image: url("assets/track.body.svg"); }
+icon[kind="midi"] { image: url("assets/track.midi.svg"); }
+track-name { image: url("assets/track.name.svg"); }

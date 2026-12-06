@@ -7,6 +7,14 @@ builds on Suhina's real code instead of a re-drawn approximation. They keep
 their original licence headers (Suhina is GPL-3.0). Nothing here is compiled
 yet; this folder is the design source of truth for the port.
 
+## Scope (per Camila, 2026-12-07)
+
+ALL of Suhina's design is to be applied to Honeydew — not just clips:
+buttons, faders, knobs, mixer, arrangement, browser, device FX and virtual
+instruments included. Target build: the Honeydew APK **"no sound" version**
+(UI-first build; audio behaviour unchanged by this design work). Port order
+starts at step 1 (theme layer), then the rest follows the order below.
+
 ## What was taken
 
 | Area | Files | Role |
@@ -17,6 +25,19 @@ yet; this folder is the design source of truth for the port.
 | Widget kit | `crates/ui/src/kit/{controls,widgets,meter,waveform,menu,skin,artwork,selection,divider,surface,element,scroll,time_axis,motion,gradient}.rs`, `kit.rs` | Suhina's custom widgets (no native egui widgets, per Suhina's AGENTS rule 15) |
 | Arrangement view | `crates/ui/src/arrangement.rs`, `arrangement/{arrangement_view,timeline,automation_lanes,envelope,gesture}.rs` | The arrangement screen: clips, track headers, ruler, playhead |
 | Browser view | `crates/ui/src/browser.rs`, `browser/browser_view.rs` | The browser: search, places, tree, preview |
+| Mixer (faders, knobs, I/O) | `crates/ui/src/kit/mixer_controls.rs`, `crates/ui/src/session/{mixer_strip,mixer_io,record_controls}.rs` | Channel strips: fader, pan knob, sends, I/O, record controls |
+| Device FX + virtual instruments | `crates/ui/src/detail.rs`, `detail/{detail_view*,device_canvas,device_widgets,eq_curve,compressor_display,audio_editor,midi_tools,follow_view}.rs` | The detail area: device chains, parameter widgets, EQ curve, compressor display |
+| MIDI editor | `crates/ui/src/detail/{piano_roll*,midi_tools}.rs` | Piano roll: grid, keys, notes, toolbar |
+| App shell | `crates/ui/src/app/{control_bar,menu_bar,application_bar,browser_panel,detail_area,window_layout,tabs,themed_toolbar,color_window,start_panel,splash,menus}.rs`, `crates/ui/src/lib.rs` | Menu bar, control/transport bar, panel layout, tabs |
+| Rest of the kit | `crates/ui/src/kit/{dialog,floating,floating_list,logo,table,style_class,native_css*,liquid,own_window,platform,session_geometry,artwork_png}.rs`, `kit/glass_blur.wgsl` | Dialogs, menus/floating lists, glass material, CSS-native rows |
+| Settings design | `crates/ui/src/settings/{themes,skin_editor,settings_rows,fields,view_settings,track_sizes}.rs` | Theme picker and skin editor UI |
+| Interaction design | `crates/ui/src/interaction/{color_picker*,toolbar,grid,timeline_grid,status}.rs` | Track colour picker (24 curated colours), toolbars, grids |
+| All themes | `crates/ui/themes/**` | Every built-in theme: Suhina Studio/Light/Sheet/Meadow/Blocks/Glass, Nord, Catppuccin Mocha/Latte, High Contrast |
+| Design docs | `docs/design/{brief,components,ui-polish-plan,glass-rendering}.md`, `docs/guide/theme-authoring.md` | The written design system the code implements |
+
+Not taken: session/launch machinery (`session_view`, `launch_keys`,
+`slot_launch`) — clip launching is not a Honeydew feature — and Suhina's
+engine/model/session crates, which are not design code.
 
 ## Adaptation gaps (known before compiling)
 

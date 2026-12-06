@@ -1,0 +1,42 @@
+/* Suhina's warm grays turned light, for bright rooms. */
+/* Suhina theme. Colors are custom properties and the other settings are element properties; see README.md. */
+:root {
+  --accent: #5A54D6;
+  --automation-pin: #5A54D6;
+  --border: #D3CEC6;
+  --border-strong: #C2BCB1;
+  --browser-text-hint: #8E887F;
+  --browser-text-primary: #1F1D1A;
+  --browser-text-secondary: #5E5952;
+  --browser-text-value: #3A3632;
+  --control-activeBackground: #C2BCB1;
+  --control-background: #DCD8D0;
+  --control-hoverBackground: #D2CDC4;
+  --control-playingBackground: #B8B1A5;
+  --control-selectedBackground: #3A3632;
+  --grid-major: #DAD5CE;
+  --grid-minor: #E8E5E0;
+  --meter-hot: #C9A227;
+  --meter-normal: #3F9B4A;
+  --pan-background: #E4E0D9;
+  --pan-center: #9E978C;
+  --panel-background: #E9E6E0;
+  --panel-hoverBackground: #E1DDD6;
+  --recording: #D93036;
+  --recording-background: #DCC7C1;
+  --selection: #C9A227;
+  --selection-background: color-mix(in srgb, var(--accent), white 60%);
+  --slot-empty: #BDB7AD;
+  --text-hint: #8E887F;
+  --text-inverse: #F4F2EE;
+  --text-onColorDark: #F4F2EE;
+  --text-onColorLight: #1F1D1A;
+  --text-playing: #000000;
+  --text-primary: #1F1D1A;
+  --text-secondary: #5E5952;
+  --text-value: #3A3632;
+  --track-headerBackground: #E9E6E0;
+  --track-headerSelectedBackground: #C2BCB1;
+  --track-mutedBackground: #DAD6CF;
+  --window-background: #F4F2EE;
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Midnight",
+  "color-scheme": "dark",
+  "values": {
+    "--ground": "#0A0E24",
+    "--tint": "#A9B8FF"
+  }
+}
