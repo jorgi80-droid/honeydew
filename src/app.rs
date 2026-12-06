@@ -2053,9 +2053,15 @@ fn repaint_playing(ctx: &egui::Context, begun: os_plugkit::time::Instant, phone:
     ctx.request_repaint_after_secs(left + ctx.input(|i| i.predicted_dt));
 }
 
-/// One-time egui setup: the app font, and no built-in keyboard zoom (the UI scale replaces it).
+/// One-time egui setup: the app font, the redesign's shaped visuals in the default theme's colours, and no
+/// built-in keyboard zoom (the UI scale replaces it).
 fn setup_context(ctx: &egui::Context) {
     fonts::install(ctx);
+    ctx.set_visuals(
+        crate::theme::theme_by_id(crate::settings::Settings::default().theme)
+            .colors
+            .shaped_visuals(),
+    );
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
 }
 

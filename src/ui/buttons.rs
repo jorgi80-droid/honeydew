@@ -169,45 +169,36 @@ pub fn boxed_circle_button(
     response
 }
 
-/// A floating panel button (the show-keyboard `↖`): `shape`, a rounded rect of corner radius `r`, filled `moduleFill`
-/// over a soft drop shadow (12 stacked black layers, α 0.25 together at the edge, spreading 0.45 U, 0.16 U down) and
-/// inside a rim t wide of 0.7·`background` + 0.3·`text`. A hovering mouse makes it 5 % larger about its centre and its
-/// fill ×1.25. `hit` is its touch area; the caller draws the icon.
+/// A floating panel button (the show-keyboard `↖`): in the redesign's shape (Suhina: hierarchy from lightness
+/// steps, not shadows or rounded corners) `shape` is a flat square-cornered rect filled `moduleFill`, edged with
+/// a hairline t wide of 0.7·`background` + 0.3·`text`, with no drop shadow and no hover growth; a hovering mouse
+/// lights the fill ×1.25. The corner radius `r` callers pass is ignored: the shape is square now. `hit` is its
+/// touch area; the caller draws the icon.
 pub fn floating_button(
     ui: &mut egui::Ui,
     cx: &UiCtx,
     id: Id,
     shape: Rect,
-    r: f32,
+    _r: f32,
     hit: Rect,
 ) -> Response {
-    const LAYERS: u8 = 12;
     let (c, m) = (&cx.theme.colors, cx.m);
     // Drags too, so that none falls through to the view under it.
     let response = focus::interact(ui, hit, id, Sense::click_and_drag());
     let hover = hovered(ui, &response);
-    let (shape, r) = if hover {
-        (shape.scale_from_center(1.05), r * 1.05)
-    } else {
-        (shape, r)
-    };
     let painter = ui.painter();
-    // Each layer's α, so that the 12 make 0.25 where all overlap.
-    let alpha = 1.0 - 0.75f32.powf(1.0 / f32::from(LAYERS));
-    let shadow = shape.translate(vec2(0.0, m.u(0.16)));
-    for i in (1..=LAYERS).rev() {
-        let spread = m.u(0.45) * f32::from(i) / f32::from(LAYERS);
-        let black = Color32::from_black_alpha((alpha * 255.0).round() as u8);
-        painter.rect_filled(shadow.expand(spread), r + spread, black);
-    }
     let (bg, text) = (c.background, c.text);
     let mix = |a: f32, b: f32| 0.7 * a + 0.3 * b;
     let rim = crate::theme::Rgba::rgb(mix(bg.r, text.r), mix(bg.g, text.g), mix(bg.b, text.b));
-    let t = m.t();
-    painter.rect_filled(shape.expand(t), r + t, rim.to_color32());
     let fill = c.module_fill.to_color32();
     let fill = if hover { hover_lit(fill) } else { fill };
-    painter.rect_filled(shape, r, fill);
+    painter.rect_filled(shape, 0.0, fill);
+    painter.rect_stroke(
+        shape,
+        0.0,
+        Stroke::new(m.t(), rim.to_color32()),
+        egui::StrokeKind::Inside,
+    );
     response
 }
 

@@ -135,6 +135,47 @@ impl ThemeColors {
         }
         best.map_or(self.background, |(c, _)| c)
     }
+
+    /// egui's stock-widget visuals in the redesign's shape — Suhina's `shaped`
+    /// (`suhina-ui/crates/ui/src/kit/theme.rs`): square corners, no shadows, no widget outline or
+    /// expansion at rest, a transparent text-field background, and the fills taken from these colours.
+    /// Honeydew paints most of its UI itself; this covers the stock widgets it does use (text fields,
+    /// menus, scroll areas, combo boxes). Set once at startup from the default theme (see `setup_context`
+    /// in `app.rs`); the app's own painting follows the live theme every frame regardless.
+    pub fn shaped_visuals(&self) -> eframe::egui::Visuals {
+        use eframe::egui::{CornerRadius, Stroke, Visuals};
+        let mut visuals = if self.is_dark() {
+            Visuals::dark()
+        } else {
+            Visuals::light()
+        };
+        visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+        visuals.window_corner_radius = CornerRadius::ZERO;
+        visuals.menu_corner_radius = CornerRadius::ZERO;
+        visuals.window_shadow = eframe::egui::epaint::Shadow::NONE;
+        visuals.popup_shadow = eframe::egui::epaint::Shadow::NONE;
+        visuals.panel_fill = self.background.to_color32();
+        visuals.window_fill = self.menu_fill.to_color32();
+        visuals.faint_bg_color = self.module_fill.to_color32();
+        visuals.extreme_bg_color = self.background.to_color32();
+        visuals.selection.bg_fill = self.accent.to_color32();
+        visuals.selection.stroke = Stroke::new(1.0, self.text_on_accent.to_color32());
+        for (widget, fill) in [
+            (&mut visuals.widgets.noninteractive, self.module_fill),
+            (&mut visuals.widgets.inactive, self.control_fill),
+            (&mut visuals.widgets.hovered, self.menu_fill),
+            (&mut visuals.widgets.active, self.menu_fill),
+            (&mut visuals.widgets.open, self.control_fill),
+        ] {
+            widget.bg_fill = fill.to_color32();
+            widget.weak_bg_fill = fill.to_color32();
+            widget.fg_stroke = Stroke::new(1.0, self.text.to_color32());
+            widget.corner_radius = CornerRadius::ZERO;
+            widget.bg_stroke = Stroke::NONE;
+            widget.expansion = 0.0;
+        }
+        visuals
+    }
 }
 
 /// The least `playlistTrackNoteBrightness` a theme loads with: the muted-clip tint divides by it on a theme with a
