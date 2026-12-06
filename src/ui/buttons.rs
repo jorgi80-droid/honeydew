@@ -2,7 +2,7 @@
 //! or text) into the returned response's rect. Every interactive widget takes an explicit [`Id`].
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Id, Pos2, Rect, Response, Sense, Stroke, Vec2, vec2,
+    self, Align2, Color32, FontId, Id, Pos2, Rect, Response, Sense, Stroke, Vec2,
 };
 
 use crate::metrics::{FontSize, Metrics};

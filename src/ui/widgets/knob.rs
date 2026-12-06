@@ -1,21 +1,24 @@
-//! The ring knob and the graph knob.
+//! The knob (Suhina-shaped since the redesign: a flat disc with a pointer line) and the graph knob. The
+//! ring geometry below is the arc slider's, which shares this file.
 
 use std::f32::consts::TAU;
 
-use eframe::egui::{Align2, Pos2, Rect, Response, Ui, Vec2, vec2};
+use eframe::egui::{Align2, Pos2, Rect, Response, Stroke, Ui, Vec2, vec2};
 
-use super::arc::{FOCUS_GROWTH, pulse};
 use super::curve::{curve_plot, env};
 use super::text::{fit_both, fit_only};
-use super::{Control, Law, drag_control, growth, hovered, primary_down_on};
+use super::{Control, Law, drag_control, growth, hovered, pressed, primary_down_on};
 use crate::ui::UiCtx;
 
 /// Alpha of the channel wash inside the ring while the knob is touched or hovered.
 pub(super) const WASH: f32 = 0.05;
 /// Line width of the graph knob's curve, in device pixels.
 const GRAPH_LINE_PX: f32 = 4.0;
+/// Line width of the knob's pointer line, in device pixels.
+const POINTER_LINE_PX: f32 = 3.0;
 
-/// The drawn parts of a ring knob of diameter `d` (the body's shorter side). The arc slider has the same radii.
+/// The drawn parts of the arc slider's ring of diameter `d` (the body's shorter side). The knob's own face is
+/// [`Face`], since the redesign.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Ring {
     /// Radius of the channel disc, 0.48 D − s.
@@ -55,30 +58,61 @@ pub(super) fn value_width(inner: f32, t: f32) -> f32 {
     2.0 * inner - 4.0 * t
 }
 
-/// Draws the ring and indicator dot of a ring knob at value `v` in `c`'s body. While `response` is pressed with the
-/// primary button the knob swells, and wobbles back on release (the arc slider's pulse); pressed or hovered, the face
-/// is washed and the dot grows × 1.05. Returns the ring's centre and geometry.
-fn dial(ui: &Ui, cx: &UiCtx, c: &Control, response: &Response, v: f32) -> (Pos2, Ring) {
+/// The drawn face of a knob whose body's shorter side is `d`: the disc and its pointer tip, in Suhina's knob
+/// geometry (`knob` in `suhina-ui/crates/ui/src/kit/widgets.rs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Face {
+    /// Radius of the disc: 9/22 of the body's shorter side.
+    pub(super) radius: f32,
+    /// The pointer's tip, 1 pt inside the disc's edge.
+    pub(super) tip: Pos2,
+}
+
+/// The pointer's angle in radians at value `v`: −135° + 270°·v, clockwise from straight up, so 0 points to
+/// 7:30, 0.5 straight up and 1 to 4:30.
+fn pointer_angle(v: f32) -> f32 {
+    (-135.0 + 270.0 * v.clamp(0.0, 1.0)).to_radians()
+}
+
+/// Face geometry at value `v`.
+pub(super) fn face(center: Pos2, d: f32, v: f32) -> Face {
+    let radius = d * 9.0 / 22.0;
+    let (sin, cos) = pointer_angle(v).sin_cos();
+    Face {
+        radius,
+        tip: center + (radius - 1.0).max(0.0) * vec2(sin, -cos),
+    }
+}
+
+/// Draws the face of a knob at value `v` in `c`'s body, Suhina-shaped: a flat disc in `controlFill`, hairline
+/// ringed in the text colour dimmed, with a pointer line from the centre to the disc's edge in the channel
+/// colour (Suhina's `knob { background: control; color: text-hint }`, the pointer in the control's own colour).
+/// Hovered or pressed, the fill steps lighter (×1.15, the app's `pressed` step) — no swell, pulse or wash.
+/// Returns the body's centre and the face geometry.
+fn dial(ui: &Ui, cx: &UiCtx, c: &Control, response: &Response, v: f32) -> (Pos2, Face) {
     let m = cx.m;
-    let module_fill = cx.theme.colors.module_fill.to_color32();
+    let colors = &cx.theme.colors;
     let painter = ui.painter();
     let (_, body, _) = c.strips(m);
-    let touched = primary_down_on(ui, response);
-    let lit = touched || hovered(ui, response);
-    let swell = pulse(ui, c.id, touched, c.rect.height() * m.ppp());
     let center = body.center();
-    let r = ring(center, diameter(body) * swell, v, c.bipolar, m.t());
-    painter.circle_filled(center, r.outer, c.channel);
-    painter.circle_filled(center, r.inner, module_fill);
-    let grow = if lit {
-        painter.circle_filled(center, r.inner, c.channel.gamma_multiply(WASH));
-        FOCUS_GROWTH
+    let f = face(center, diameter(body), v);
+    let fill = colors.control_fill.to_color32();
+    let fill = if primary_down_on(ui, response) || hovered(ui, response) {
+        pressed(fill)
     } else {
-        1.0
+        fill
     };
-    painter.circle_filled(r.dot, grow * r.halo_r, module_fill);
-    painter.circle_filled(r.dot, grow * r.dot_r, c.channel);
-    (center, r)
+    painter.circle_filled(center, f.radius, fill);
+    painter.circle_stroke(
+        center,
+        f.radius,
+        Stroke::new(m.t(), colors.text.to_color32().gamma_multiply(0.55)),
+    );
+    painter.line_segment(
+        [center, f.tip],
+        Stroke::new(POINTER_LINE_PX / m.ppp(), c.channel),
+    );
+    (center, f)
 }
 
 /// The ring's diameter at rest in `body`.
@@ -86,7 +120,7 @@ fn diameter(body: Rect) -> f32 {
     body.width().min(body.height()).max(0.0)
 }
 
-/// A ring knob in `c.rect`: label strip on top, the ring centred in the rest with the value text inside.
+/// A knob in `c.rect`: label strip on top, the disc centred in the rest with the value text inside it.
 pub fn knob(
     ui: &mut Ui,
     cx: &UiCtx,
@@ -101,11 +135,11 @@ pub fn knob(
     if !c.ring_text {
         return response;
     }
-    // Fit-only sizing: 12 pt down to 6 pt, and at 6 pt it is drawn whatever its width. Fitted to the resting ring,
-    // so that the press swell never steps the size mid-press.
+    // Fit-only sizing: 12 pt down to 6 pt, and at 6 pt it is drawn whatever its width. Fitted to the resting
+    // disc, so the size never steps mid-press.
     let (_, body, _) = c.strips(m);
-    let rest = ring(center, diameter(body), v, c.bipolar, m.t());
-    let max_w = value_width(rest.inner, m.t());
+    let rest = face(center, diameter(body), v);
+    let max_w = value_width(rest.radius * 0.82, m.t());
     let galley = fit_only(ui.painter(), m, &display(v), max_w, c.channel);
     ui.painter()
         .galley(center - galley.size() / 2.0, galley, c.channel);
@@ -116,7 +150,7 @@ pub fn knob(
 const STRIP_CAPTION_W: f32 = 1.25;
 
 /// A drum-strip knob: `c.label` in a column 1.25 U wide on the left, full height, centred, in `c.label_font` (8 pt);
-/// the ring in the rest of the rect; and `display`'s text centred on the ring at that same fixed size, never fitted (an
+/// the disc in the rest of the rect; and `display`'s text centred on the disc at that same fixed size, never fitted (an
 /// empty text is none). Drags move it `s` times the knob law (`Start`: 0.5).
 pub fn strip_knob(
     ui: &mut Ui,
@@ -146,9 +180,9 @@ pub fn strip_knob(
     response
 }
 
-/// A graph knob (the Gate's `A. Curve` and `R. Curve`): a ring knob without value text, its label auto-sized
+/// A graph knob (the Gate's `A. Curve` and `R. Curve`): a knob without value text, its label auto-sized
 /// to the label strip, with the envelope curve Env(x, 2v − 1) ([`env`]) plotted on top in a 4 px channel line.
-/// `falling` plots Env(1 − x, 2v − 1). The plot is a square centred on the ring, its side the inner disc's radius.
+/// `falling` plots Env(1 − x, 2v − 1). The plot is the square inscribed in the knob's disc.
 /// `display` is the value text of its drag bubble.
 pub fn graph_knob(
     ui: &mut Ui,
@@ -165,8 +199,11 @@ pub fn graph_knob(
         ui.painter()
             .galley(strip.center() - galley.size() / 2.0, galley, c.channel);
     }
-    let (center, r) = dial(ui, cx, c, &response, v);
-    let plot = Rect::from_center_size(center, Vec2::splat(r.inner.max(0.0)));
+    let (center, f) = dial(ui, cx, c, &response, v);
+    let plot = Rect::from_center_size(
+        center,
+        Vec2::splat((f.radius * std::f32::consts::SQRT_2).max(0.0)),
+    );
     let shape = 2.0 * v - 1.0;
     let lw = GRAPH_LINE_PX / m.ppp();
     curve_plot(ui.painter(), plot, lw, m.ppp(), c.channel, |x| {
@@ -185,6 +222,30 @@ mod tests {
     }
 
     const C: Pos2 = pos2(100.0, 100.0);
+
+    #[test]
+    fn pointer_angle_runs_from_seven_thirty_through_up_to_four_thirty() {
+        assert!(near(pointer_angle(0.0).to_degrees(), -135.0));
+        assert!(near(pointer_angle(0.5).to_degrees(), 0.0));
+        assert!(near(pointer_angle(1.0).to_degrees(), 135.0));
+        // Out-of-range values clamp to the ends.
+        assert!(near(pointer_angle(-1.0).to_degrees(), -135.0));
+        assert!(near(pointer_angle(2.0).to_degrees(), 135.0));
+    }
+
+    #[test]
+    fn the_face_disc_is_nine_twenty_seconds_of_the_body_and_the_tip_rides_its_edge() {
+        // D = 220: radius 90. At v = 0.5 the pointer is straight up, its tip 1 pt inside the disc's top.
+        let f = face(C, 220.0, 0.5);
+        assert!(near(f.radius, 90.0), "{f:?}");
+        assert!(near(f.tip.x, 100.0) && near(f.tip.y, 100.0 - 89.0), "{f:?}");
+        // At v = 0 the tip is down-left, at v = 1 down-right, both on the same circle.
+        for v in [0.0, 1.0] {
+            let f = face(C, 220.0, v);
+            assert!(near(f.tip.distance(C), 89.0), "{v} {f:?}");
+        }
+        assert!(face(C, 220.0, 0.0).tip.x < 100.0 && face(C, 220.0, 1.0).tip.x > 100.0);
+    }
 
     #[test]
     fn instrument_spec_check_at_u_85() {
