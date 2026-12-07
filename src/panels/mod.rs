@@ -287,8 +287,8 @@ pub struct Leaf {
     pub y_param: Option<usize>,
     /// Sliders: the value readout strip. Toggles: the `On` / `Off` strip.
     pub value_text: bool,
-    /// The label's font, a text control's, a button's text; `None` is the widget's own: FontSize 1 for labels and text
-    /// controls, FontSize 2 for button text, text toggles and right-label toggles.
+    /// The label's font, a text control's, a button's text; `None` is the widget's own: 12 pt for labels, text
+    /// controls, button text, text toggles and right-label toggles (one text size everywhere, Camila's rule).
     pub font: Option<FontSize>,
     /// Text controls: the point of the rect the text hangs from, left-centre unless set.
     pub align: Align2,
@@ -708,11 +708,8 @@ pub fn show(
             _ => leaf.label_for(&module.params),
         };
         let enabled = leaf.enabled.holds(module, state);
-        // Labels are FontSize 1, but text toggles and right labels FontSize 2.
-        let label_font = match leaf.widget {
-            Widget::TextToggle | Widget::ToggleRight => FontSize::Pt10,
-            _ => FontSize::Pt8,
-        };
+        // One text size everywhere (Camila's rule): 12 pt for labels, text toggles and right labels alike.
+        let label_font = FontSize::Pt12;
         // A DW Sampler's program resets its Attack and Release to the values it set.
         let program = leaf.param.and_then(|p| module.program_reset(p));
         let reset = program.unwrap_or_else(|| reset_of(leaf, pspec, module.type_id));
@@ -839,7 +836,7 @@ pub fn show(
                 widgets::item_list_index(ui, cx, &list, &mut state.tab).changed()
             }
             Widget::Text => {
-                let font = leaf.font.unwrap_or(FontSize::Pt8);
+                let font = leaf.font.unwrap_or(FontSize::Pt12);
                 let text = state.texts.get(&leaf.id).map_or(&*label, String::as_str);
                 widgets::text_label(ui, cx, rect, text, font, leaf.align, ink);
                 false
@@ -985,9 +982,8 @@ fn button_look<'a>(leaf: &Leaf, c: &Control<'a>, cx: &UiCtx, enabled: bool) -> B
             (ink(set.fill_on), ink(set.fill_off), ink(set.text_on));
         b.text_off = set.text_off.map(ink);
     }
-    if let Some(font) = leaf.font {
-        b.font = font;
-    }
+    // One text size everywhere (Camila's rule): a button without its own font is 12 pt, not `Button`'s 10 pt default.
+    b.font = leaf.font.unwrap_or(FontSize::Pt12);
     if !enabled {
         let half = |c: Color32| c.gamma_multiply(0.5);
         (b.fill_on, b.fill_off, b.text_on) = (half(b.fill_on), half(b.fill_off), half(b.text_on));

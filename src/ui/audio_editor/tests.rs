@@ -21,10 +21,10 @@ use crate::ui::offscreen::{Offscreen, SCREEN, metrics};
 use crate::ui::piano_roll::notes::auto_grid;
 use crate::ui::views::{self, AppCtx, SongEdit};
 
-/// The editor's rect in the rig: its ruler from a little above the screen's top down to y 48 (so that all below it
-/// lies on whole points), grid x 50..1170 and y 48..340, value area y 64..324 (V = 260).
+/// The editor's rect in the rig: its 24 pt ruler from y 24 down to y 48, grid x 50..1170 and y 48..340, value area
+/// y 64..324 (V = 260).
 const RECT: Rect = Rect {
-    min: pos2(0.0, 48.0 - 52.0),
+    min: pos2(0.0, 48.0 - 24.0),
     max: pos2(1170.0, 340.0),
 };
 const AT: At = (1, 0, 1);
@@ -186,6 +186,11 @@ fn wave_color(song: &Song) -> Color32 {
     mix(theme.colors.text, ink, 1.0 - WAVE_TEXT)
         .to_color32()
         .gamma_multiply(WAVE_ALPHA)
+}
+
+/// The waveform's peaks: 55 % of [`wave_color`] (Suhina's `waveform::Colors::from`).
+fn peak_color(song: &Song) -> Color32 {
+    wave_color(song).gamma_multiply(0.55)
 }
 
 /// As the automation editor's: at beat 0 the line's left half shows in the t gap after the value column, which covers
@@ -744,15 +749,15 @@ fn a_ruler_tap_seeks_before_the_content_end_and_stops_while_playing() {
     );
     let mut rig = Rig::new(s, None);
     rig.ed.sel = vec![true];
-    rig.click(pos2(306.0, 24.0));
+    rig.click(pos2(306.0, 36.0));
     assert_eq!(rig.take(), [Action::SetPlayhead(256)]);
     assert_eq!(rig.ed.sel, [false], "a ruler tap hides the point selection");
     // Past the content end (the 4-beat loop): nothing.
-    rig.click(pos2(818.0, 24.0));
+    rig.click(pos2(818.0, 36.0));
     assert_eq!(rig.take(), []);
     // While playing anywhere: the tap stops (the app's playhead rule).
     rig.t.playing = true;
-    rig.click(pos2(818.0, 24.0));
+    rig.click(pos2(818.0, 36.0));
     let seek = region::seek_tick(Some(clip(&rig.song)), 768);
     assert_eq!(rig.take(), [Action::SetPlayhead(seek)]);
 }
@@ -810,11 +815,15 @@ fn the_waveform_draws_a_column_a_pixel_over_the_sample_and_caches_them() {
     );
     let mut rig = Rig::new(song(), Some(mono));
     let wave = wave_color(&rig.song);
+    // The RMS band at full fill: one quad a column over the sample's extent.
     let cols = rig.quads(wave);
     assert_eq!(cols.len(), 256);
     assert_eq!((cols[0].left(), cols[255].right()), (50.0, 306.0));
     // Mono, centred in the value area: the ramp's last column reaches near the top.
     assert!(cols.iter().all(|c| c.top() >= 64.0 && c.bottom() <= 324.0));
+    // The peaks at 55 %: one quad a column here (the ramp's columns are at most 2 px tall, so no feather).
+    let peaks = rig.quads(peak_color(&rig.song));
+    assert_eq!(peaks.len(), 256);
     rig.run(vec![]);
     rig.run(vec![]);
     assert_eq!(rig.ed.peaks.misses, 1, "the same view reuses its columns");
@@ -825,7 +834,7 @@ fn the_waveform_draws_a_column_a_pixel_over_the_sample_and_caches_them() {
     assert_eq!(cols.len(), 512);
     assert!(cols.iter().any(|c| c.bottom() <= 194.0));
     assert!(cols.iter().any(|c| c.top() >= 194.0));
-    // Reversed: the ramp falls.
+    // Reversed: the ramp falls (the peaks, whose span follows the samples' sign; the RMS band is symmetric).
     let mut s = song();
     slot(&mut s).file.reverse = true;
     let mono = sample(
@@ -834,8 +843,9 @@ fn the_waveform_draws_a_column_a_pixel_over_the_sample_and_caches_them() {
         None,
     );
     let rig = Rig::new(s, Some(mono));
-    let cols = rig.quads(wave);
-    assert!(cols[0].top() < cols[255].top());
+    let peaks = rig.quads(peak_color(&rig.song));
+    assert_eq!(peaks.len(), 256);
+    assert!(peaks[0].top() < peaks[255].top());
 }
 
 #[test]
@@ -845,7 +855,8 @@ fn a_silent_stretch_draws_a_1_px_line_a_column() {
     let rig = Rig::new(song(), Some(sample(1000, vec![0.0; 1000], None)));
     let wave = wave_color(&rig.song);
     // What the GPU gets: 256 px² in the waveform's colour. (egui draws a 1 px wide `rect_filled` as a line segment,
-    // which shrinks a 1 px tall one to nothing.)
+    // which shrinks a 1 px tall one to nothing.) The line is the RMS band's, at full fill; the peaks are the same
+    // lines at 55 %.
     let prims = rig.off.ctx.tessellate(rig.shapes.clone(), 1.0);
     let meshes = prims.iter().filter_map(|p| match &p.primitive {
         egui::epaint::Primitive::Mesh(m) => Some(m),
@@ -865,6 +876,8 @@ fn a_silent_stretch_draws_a_1_px_line_a_column() {
     assert_eq!(area, 256.0);
     let line = |i: usize| Rect::from_min_size(pos2(50.0 + i as f32, 194.0), Vec2::splat(1.0));
     assert_eq!(rig.quads(wave), (0..256).map(line).collect::<Vec<_>>());
+    // The peaks are the same 256 lines at 55 %.
+    assert_eq!(rig.quads(peak_color(&rig.song)).len(), 256);
 }
 
 #[test]
@@ -1101,7 +1114,7 @@ fn a_scroll_makes_new_columns() {
     let mut s = song();
     s.channels[1].lanes[0].clips[0].loop_len_beats = 32.0;
     // A drag on the ruler band, or on empty grid (issue #56), scrolls (the touch x zone): new columns.
-    for y in [24.0, 200.0] {
+    for y in [36.0, 200.0] {
         let mut rig = Rig::new(s.clone(), Some(sample(1000, vec![0.2; 16_000], None)));
         rig.run(vec![]);
         assert_eq!(rig.ed.peaks.misses, 1);
@@ -1197,7 +1210,7 @@ fn a_ruler_range_is_the_play_loop_and_its_menu_carries_the_playhead() {
     let mut rig = Rig::new(song(), None);
     // The transport at beat 3, outside the range.
     rig.t.tick = 384;
-    let (a, b) = (pos2(178.0, 24.0), pos2(306.0, 24.0));
+    let (a, b) = (pos2(178.0, 36.0), pos2(306.0, 36.0));
     rig.run(vec![egui::Event::PointerMoved(a)]);
     rig.button(a, true);
     for _ in 0..20 {
@@ -1232,7 +1245,7 @@ fn a_ruler_tap_seeks_anywhere_with_a_loop_length_of_0() {
     let mut s = song();
     s.channels[1].lanes[0].clips[0].loop_len_beats = 0.0;
     let mut rig = Rig::new(s, None);
-    rig.click(pos2(818.0, 24.0));
+    rig.click(pos2(818.0, 36.0));
     assert_eq!(rig.take(), [Action::SetPlayhead(768)]);
 }
 
@@ -1253,16 +1266,53 @@ fn at_speed_plus_12_the_waveform_and_its_end_take_half_the_beats() {
 }
 
 #[test]
-fn vol_has_no_centre_line_and_the_marks_keep_2_4_u_apart() {
+fn vol_has_no_centre_line_and_the_grid_lines_are_1_pt_major_and_minor() {
     let rig = Rig::new(song(), None);
     let theme = crate::theme::theme_by_id(0);
     let control = theme.colors.control_fill.to_color32();
     let centre = Rect::from_min_max(pos2(50.0, 194.0), pos2(1170.0, 195.0));
     assert!(!rig.rects(control).contains(&centre));
-    // 4 U a beat: beats (2 px) and bars (4 px), no quarter beats (1 U apart).
-    let marks = full_height(&rig, control);
-    assert!(marks.contains(&Rect::from_min_max(pos2(177.0, 48.0), pos2(179.0, 340.0))));
-    assert!(marks.iter().all(|r| r.width() >= 2.0), "{marks:?}");
+    // 4 U a beat: bars in grid_major, beats in grid_minor, every line 1.0 pt wide and centred on its tick
+    // (the bar at beat 0 sits left of the grid, so only the bar at beat 4 shows).
+    let major = full_height(&rig, theme.colors.grid_major.to_color32());
+    assert!(major.contains(&Rect::from_min_max(pos2(561.5, 48.0), pos2(562.5, 340.0))));
+    let minor = full_height(&rig, theme.colors.grid_minor.to_color32());
+    for x in [178.0, 306.0, 434.0] {
+        assert!(
+            minor.contains(&Rect::from_min_max(pos2(x - 0.5, 48.0), pos2(x + 0.5, 340.0))),
+            "{minor:?}"
+        );
+    }
+    assert!(major.iter().chain(&minor).all(|r| r.width() == 1.0));
+    // No beat mark in controlFill any more.
+    assert!(full_height(&rig, control).is_empty());
+}
+
+#[test]
+fn a_muted_clip_or_track_steps_the_waveform_back_toward_the_background() {
+    // The fill stepped 0.6 from the background toward the unmuted fill (the clips' muted waveform ink).
+    let theme = crate::theme::theme_by_id(0);
+    let dimmed = {
+        let tint = mix(
+            theme.colors.text,
+            channel_color(song().channels[1].hue, &theme),
+            1.0 - WAVE_TEXT,
+        );
+        mix(theme.colors.background, tint, 0.6)
+            .to_color32()
+            .gamma_multiply(WAVE_ALPHA)
+    };
+    let one_s = || sample(1000, vec![0.5; 1000], None);
+    let mut s = song();
+    s.channels[1].lanes[0].clips[0].muted = true;
+    let rig = Rig::new(s, Some(one_s()));
+    assert_eq!(rig.quads(dimmed).len(), 256, "a muted clip");
+    assert!(rig.quads(wave_color(&rig.song)).is_empty());
+    let mut s = song();
+    s.channels[1].params.0[2] = 1.0;
+    let rig = Rig::new(s, Some(one_s()));
+    assert_eq!(rig.quads(dimmed).len(), 256, "a muted track");
+    assert!(rig.quads(wave_color(&rig.song)).is_empty());
 }
 
 #[test]
@@ -1571,7 +1621,7 @@ fn another_clip_takes_no_fling_from_the_last_one() {
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
-    let from = pos2(600.0, 24.0);
+    let from = pos2(600.0, 36.0);
     run(&mut ed, first, vec![egui::Event::PointerMoved(from)]);
     run(&mut ed, first, vec![button(from, true)]);
     for k in 1..=3 {

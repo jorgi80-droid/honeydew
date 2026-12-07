@@ -5,15 +5,19 @@
 //! - **Layout.** The frame's 1.65 U ruler row with the Snap cell, 127 fixed rows, horizontal scroll and zoom only, the
 //!   scroll range 2 × the loop, a new view at 4 U per beat. The left 1.5 U column is the vertical lane list on
 //!   `menuFill` ([`ItemList`], bar right).
-//! - **Draw order.** 1 `background`; 2 the waveform; 3 beat marks in `controlFill` (4/2/1 px, at least 2.4 U apart);
-//!   4 the other lanes' envelopes in `menuFill`; 5 on `PAN` / `SPEED` a 1 px `controlFill` centre line; 6 the past-loop
+//! - **Draw order.** 1 `background`; 2 the waveform; 3 beat marks 1.0 pt (bars in `grid_major`, the rest in
+//!   `grid_minor`, at least 2.4 U apart); 4 the other lanes' envelopes in `menuFill`; 5 on `PAN` / `SPEED` a 1.0 pt
+//!   `controlFill` centre line; 6 the past-loop
 //!   overlay, black α 0.15; then the markers; 7 the current lane as the automation editor's (rows from value/65535).
 //! - **Waveform** ([`columns`], [`column_span`], [`wave_rows`], [`add_column`]): clamp(0.66·`text` + 0.34·channel)
-//!   at α 0.66, one 1 px column per device pixel from min/max peaks; mono centred at scale h/2, stereo halves at h/4
-//!   and 3h/4 at scale h/4; a column under 1 px is a 1 px line; a reversed sample mirrored; frames per px =
-//!   speed·60·zoom·rate/tempo ([`Wave`]). The columns are cached per (sample generation, frames per px, first frame).
+//!   at α 0.66, one 1 px column per device pixel from min/max peaks: the peaks at 55 % of that fill, the RMS band
+//!   inside them at full fill (Suhina's `waveform::Colors::from`); mono centred at scale h/2, stereo two lanes
+//!   with a 2 pt gap once the value area is 40 pt tall, each at its lane's scale; a column under 1 px is a 1 px
+//!   line; a muted clip or track steps the fill 0.6 toward the background; a reversed sample mirrored; frames per
+//!   px = speed·60·zoom·rate/tempo ([`Wave`]). The columns are cached per (sample generation, frames per px,
+//!   first frame).
 //! - **Zoom**: (12/U)·4/d … (0.01/U)·4/d beats per point, d = `TDIV` byte 0 ([`geom::zoom_limits`]).
-//! - **Markers.** The sample end, a 1 px `menuFill` line strictly inside the grid; the song loop's edges, 1 px in the
+//! - **Markers.** The sample end, a 1.0 pt `menuFill` line strictly inside the grid; the song loop's edges, 1.0 pt in the
 //!   channel colour.
 //! - **Sample-length handle** (every clip with its sample): the selection's end capsule from 0.15 U right of the sample
 //!   end, centred on the wave area ([`stretch_handle`]), its touch box 2 U tall from its left edge to 2 U past the end
@@ -49,7 +53,7 @@
 //!   over the ruler and the grid, as does a trackpad pinch over the grid. The view (zoom, scroll) is kept per clip in
 //!   memory, and a new one starts at beat 0; the app re-keys the views when tracks move ([`AudioEditor::rekey`]), and
 //!   a view whose clip is gone goes.
-//! - The other lanes draw only their curves (1.5 px), no points. The right-edge handle is the end capsule of the
+//! - The other lanes draw only their curves (1.0 pt), no points. The right-edge handle is the end capsule of the
 //!   selection box grown by the point radius, mid-height. A touch inside the selection's touch frame (the box grown by
 //!   1.25 U) that binds no point drags the selection.
 //! - Markers are drawn between the overlay (6) and the current lane (7).
@@ -93,9 +97,11 @@ pub const MARK_GAP: f32 = 2.4;
 pub const WAVE_TEXT: f32 = 0.66;
 pub const WAVE_ALPHA: f32 = 0.66;
 const PAST_LOOP_ALPHA: f32 = 0.15;
-/// Points (U) and curve lines (device px).
+/// Points (U) and curve lines (points): an envelope's line is 1.0 pt, Suhina's hairline.
 const POINT_R: f32 = 0.2;
-const LINE_PX: f32 = 1.5;
+const LINE_PT: f32 = 1.0;
+/// A stereo file draws in two lanes once the value area is this tall (Suhina's `STEREO_MIN_HEIGHT`).
+const STEREO_MIN_H: f32 = 40.0;
 /// The right-edge handle's touch reaches this far around its capsule, U.
 const SCALE_REACH: f32 = 0.3;
 /// The sample-length handle's touch box, U: this tall, centred on its capsule, and this far right of the sample end.
@@ -654,7 +660,7 @@ impl AudioEditor {
             return out;
         };
         let (m, c) = (cx.m, &cx.theme.colors);
-        let (u, px) = (m.u(1.0), 1.0 / m.ppp());
+        let u = m.u(1.0);
         let rect = ui.max_rect();
         let f = Frame::new(rect, m);
         let sig = song.time_sig;
@@ -752,18 +758,36 @@ impl AudioEditor {
         // 2 … 7 over the grid.
         let gp = ui.painter_at(f.grid);
         if let (Some(s), Some(w)) = (source, wave) {
-            let tint = mix(c.text, color, 1.0 - WAVE_TEXT).to_color32();
-            self.paint_wave(&gp, &f, axis, s, w, tint.gamma_multiply(WAVE_ALPHA), m);
+            // A muted clip, or one on a muted track, steps the waveform's fill 0.6 toward the background (the
+            // clips' muted waveform ink: `mix(body, ink, 0.6)`).
+            let tint = mix(c.text, color, 1.0 - WAVE_TEXT);
+            let tint = if clip.muted || ch.params.0[2] > 0.5 {
+                mix(c.background, tint, 0.6)
+            } else {
+                tint
+            };
+            self.paint_wave(
+                &gp,
+                &f,
+                axis,
+                s,
+                w,
+                tint.to_color32().gamma_multiply(WAVE_ALPHA),
+                m,
+            );
         }
         let (t0, t1) = (axis.tick(f.grid.left()), axis.tick(f.grid.right()));
         let control = c.control_fill.to_color32();
+        let (major, minor) = (c.grid_major.to_color32(), c.grid_minor.to_color32());
         let size = self.snap.size;
         for (tick, w) in grid_lines(t0.max(0.0), t1, axis.beat_w, u, sig, MARK_GAP, size) {
-            let x = m.floor_px(axis.x(tick)) - (w / 2.0).floor() * px;
-            let r = Rect::from_x_y_ranges(x..=x + w * px, f.grid.y_range());
-            gp.rect_filled(r, 0.0, control);
+            // Every line 1.0 pt, centred on its tick: a bar's in `grid_major`, the rest in `grid_minor`
+            // (Suhina's grid: bar 0.34, beat 0.18, fine 0.09 of the ink; here the theme's two grid tokens).
+            let x = m.floor_px(axis.x(tick)) - 0.5;
+            let r = Rect::from_x_y_ranges(x..=x + 1.0, f.grid.y_range());
+            gp.rect_filled(r, 0.0, if w >= 4.0 { major } else { minor });
         }
-        let line_w = LINE_PX * px;
+        let line_w = LINE_PT;
         let menu = c.menu_fill.to_color32();
         for other in (0..LANES.len()).filter(|&k| k != self.lane) {
             let key = PointKey::Envelope(other as i16);
@@ -779,7 +803,7 @@ impl AudioEditor {
         }
         if self.lane > 0 {
             let y = m.floor_px(f.value.center().y);
-            let r = Rect::from_x_y_ranges(f.grid.x_range(), y..=y + px);
+            let r = Rect::from_x_y_ranges(f.grid.x_range(), y..=y + 1.0);
             gp.rect_filled(r, 0.0, control);
         }
         let loop_ticks = loop_beats * f64::from(PPQ);
@@ -793,7 +817,7 @@ impl AudioEditor {
             if f.grid.left() < x && x < f.grid.right() {
                 let x = m.floor_px(x);
                 gp.rect_filled(
-                    Rect::from_x_y_ranges(x..=x + px, f.grid.y_range()),
+                    Rect::from_x_y_ranges(x..=x + 1.0, f.grid.y_range()),
                     0.0,
                     fill,
                 );
@@ -822,7 +846,7 @@ impl AudioEditor {
                 r,
                 0.0,
                 text.gamma_multiply(0.1),
-                Stroke::new(px, text),
+                Stroke::new(1.0, text),
                 egui::StrokeKind::Inside,
             );
             true
@@ -1274,7 +1298,9 @@ impl AudioEditor {
         crate::ui::clips::paint_handle(&ui.painter_at(f.grid), cx, handle, (1.0, growth), false);
     }
 
-    /// 2: the waveform's columns over the sample's extent.
+    /// 2: the waveform's columns over the sample's extent: the peaks at 55 % of `fill`, the RMS band inside them
+    /// at full `fill` ([`crate::ui::clips::wave_mesh`], Suhina's `waveform::Colors::from`); the band is one plain
+    /// quad a column, so silence still shows as a 1 px line at the lane's centre.
     #[allow(clippy::too_many_arguments)]
     fn paint_wave(
         &mut self,
@@ -1292,18 +1318,30 @@ impl AudioEditor {
         let left = axis.tick(x0) / f64::from(PPQ);
         let end = wave.end();
         let cols = self.peaks.get(source, wave, left, bpp, n);
-        let rows = wave_rows(f.value, cols.len() == 2);
+        let rows = wave_rows(f.value, cols.len() == 2 && f.value.height() >= STEREO_MIN_H);
+        let peak = fill.gamma_multiply(0.55);
         let mut mesh = Mesh::default();
-        // The editor draws peaks only, at `fill`: the RMS band lives in the clips' [`crate::ui::clips::wave_mesh`],
-        // where the peaks are at 55 % and the band shows at full strength — here a band in `fill` would not show
-        // against peaks in the same colour.
         for (col, &row) in cols.iter().zip(&rows) {
-            for (i, &(lo, hi, _rms)) in col.iter().enumerate() {
+            for (i, &(lo, hi, _)) in col.iter().enumerate() {
                 let beat = left + i as f64 * bpp;
                 if beat < -1e-9 || beat >= end - 1e-9 {
                     continue;
                 }
-                add_column(&mut mesh, x0 + i as f32 * px, (lo, hi), row, px, fill);
+                add_column(&mut mesh, x0 + i as f32 * px, (lo, hi), row, px, peak);
+            }
+            for (i, &(lo, hi, rms)) in col.iter().enumerate() {
+                let beat = left + i as f64 * bpp;
+                if beat < -1e-9 || beat >= end - 1e-9 {
+                    continue;
+                }
+                // The RMS band inside the peak span, clamped to the peak's reach (Suhina's `envelope`: the rms, at
+                // most the peak's magnitude, drawn ±rms).
+                let rms = rms.min(lo.abs().max(hi.abs()));
+                let span = column_span(-rms, rms, row.0, row.1, px);
+                mesh.add_colored_rect(
+                    Rect::from_x_y_ranges(x0 + i as f32 * px..=x0 + (i + 1) as f32 * px, span),
+                    fill,
+                );
             }
         }
         painter.add(mesh);
@@ -1323,10 +1361,9 @@ impl AudioEditor {
         now: f64,
     ) {
         let (m, text) = (cx.m, cx.theme.colors.text.to_color32());
-        let px = 1.0 / m.ppp();
         let on = |i: usize| sel.get(i) == Some(&true);
         let seg = |i: usize| if on(i) || on(i + 1) { text } else { ink };
-        curve(painter, f, axis, pts, max, LINE_PX * px, seg);
+        curve(painter, f, axis, pts, max, LINE_PT, seg);
         let k = self.anim_scale(now);
         for (i, p) in pts.iter().enumerate() {
             let centre = pos2(axis.x(p.tick.into()), f.point_y(p.value, max));
@@ -1337,13 +1374,13 @@ impl AudioEditor {
             return;
         };
         let g = f.grid;
-        let v = |x: f32| Rect::from_x_y_ranges(m.floor_px(x)..=m.floor_px(x) + px, g.y_range());
-        let h = |y: f32| Rect::from_x_y_ranges(g.x_range(), m.floor_px(y)..=m.floor_px(y) + px);
+        let v = |x: f32| Rect::from_x_y_ranges(m.floor_px(x)..=m.floor_px(x) + 1.0, g.y_range());
+        let h = |y: f32| Rect::from_x_y_ranges(g.x_range(), m.floor_px(y)..=m.floor_px(y) + 1.0);
         let mut guides = vec![v(bx.left()), h(bx.top())];
-        if bx.width() > px {
+        if bx.width() > 1.0 {
             guides.push(v(bx.right()));
         }
-        if bx.height() > px {
+        if bx.height() > 1.0 {
             guides.push(h(bx.bottom()));
         }
         for r in guides {

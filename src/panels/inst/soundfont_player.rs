@@ -1,6 +1,6 @@
 //! The SoundFont Player panel (type 52), card 8.5 U. No tab strip: a column of two rows
 //! (1 : 1.5), the patch picker and the envelope override. While the SoundFont loads (flag `loading` = 1) both rows
-//! hide and `...` fills the area, centred in 18 pt `text`; when it failed to load (2), the error message instead.
+//! hide and `...` fills the area, centred in 12 pt `text`; when it failed to load (2), the error message instead.
 //!
 //! The card wiring (`ui::rack`) drives the patch picker from the module's `SF2D` ([`crate::flm::sf2d`]) and the
 //! SoundFont's patches ([`wire`], [`press`], [`error_tap`]): the spinner shows `Load Patch` until a patch is chosen,
@@ -310,7 +310,7 @@ pub fn panel() -> Option<Panel> {
             .show(TWO_ROWS_SHOWN),
         hstack(knobs).show(CONTROLS_SHOWN),
         text(3000, "...")
-            .font(FontSize::Pt18)
+            .font(FontSize::Pt12)
             .align(Align2::CENTER_CENTER)
             .ink(Ink::Text)
             .show(Show::Not(&IDLE)),
@@ -519,7 +519,7 @@ pub const REFERENCE: Reference = Reference {
 
 #[cfg(test)]
 const MESSAGE_ROW: Row = row(3000, Widget::Text, "...", [0.0, 0.0, 16.96, 6.49])
-    .font(FontSize::Pt18)
+    .font(FontSize::Pt12)
     .align(Align2::CENTER_CENTER)
     .ink(Ink::Text);
 

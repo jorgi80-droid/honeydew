@@ -1611,3 +1611,403 @@ fn a_drag_on_the_scrollbar_moves_the_list_by_its_share_and_a_swipe_on_the_rows_s
         at + 120.0
     );
 }
+
+// ---- the docked browser panel ----
+
+#[test]
+fn icon_colours_are_the_user_agent_sheet_s_by_kind() {
+    let color = |kind| icon_color(kind).map(|c| c.to_color32());
+    assert_eq!(
+        color(BrowserIconKind::Midi),
+        Some(Color32::from_rgb(0xF2, 0xD5, 0x41))
+    );
+    assert_eq!(color(BrowserIconKind::MidiEffect), color(BrowserIconKind::Midi));
+    assert_eq!(
+        color(BrowserIconKind::Sample),
+        Some(Color32::from_rgb(0x4F, 0xC3, 0xF7))
+    );
+    assert_eq!(
+        color(BrowserIconKind::Preset),
+        Some(Color32::from_rgb(0xB3, 0x8B, 0xFF))
+    );
+    assert_eq!(
+        color(BrowserIconKind::Effect),
+        Some(Color32::from_rgb(0xFF, 0x9A, 0x3C))
+    );
+    for plain in [BrowserIconKind::Folder, BrowserIconKind::Project] {
+        assert_eq!(color(plain), None);
+    }
+}
+
+#[test]
+fn icon_kind_of_maps_entries() {
+    assert_eq!(icon_kind_of(Entry::Instrument), BrowserIconKind::Instrument);
+    // Arpeggiator is a note effect: the effect's box in the MIDI colour.
+    assert_eq!(
+        icon_kind_of(Entry::Module(51)),
+        BrowserIconKind::MidiEffect
+    );
+    assert_eq!(icon_kind_of(Entry::Module(32)), BrowserIconKind::Effect);
+    assert_eq!(
+        icon_kind_of(Entry::Plugin(PluginEntry {
+            uid: "vst3:citrus",
+            name: "Citrus (VST3)",
+            instrument: true,
+        })),
+        BrowserIconKind::Instrument
+    );
+    assert_eq!(
+        icon_kind_of(Entry::Plugin(PluginEntry {
+            uid: "vst3:press",
+            name: "Press (VST3)",
+            instrument: false,
+        })),
+        BrowserIconKind::Effect
+    );
+    assert_eq!(icon_kind_of(Entry::Paste), BrowserIconKind::Project);
+    assert_eq!(icon_kind_of(Entry::RackPreset), BrowserIconKind::Project);
+}
+
+#[test]
+fn docked_width_is_300_within_half_the_window() {
+    assert_eq!(docked_width(920.0), 300.0);
+    assert_eq!(docked_width(2000.0), 300.0);
+    // Half the window, down to the 200 minimum.
+    assert_eq!(docked_width(500.0), 250.0);
+    assert_eq!(docked_width(400.0), 200.0);
+    assert_eq!(docked_width(300.0), 200.0);
+}
+
+#[test]
+fn chip_rows_wrap_and_the_switch_starts_its_own_row() {
+    // Widths, not text: the wrap is pure geometry.
+    let (rows, h) = chip_rows(&[30.0, 70.0, 50.0, 90.0, 60.0, 60.0, 70.0], 200.0, None);
+    assert_eq!(rows, vec![vec![0, 1, 2], vec![3, 4], vec![5, 6]]);
+    assert_eq!(h, 3.0 * 16.0 + 2.0 * 2.0);
+    // The List / Sample map switch starts its own row even where it would fit.
+    let (rows, h) = chip_rows(&[50.0, 50.0, 50.0], 500.0, Some(2));
+    assert_eq!(rows, vec![vec![0, 1], vec![2]]);
+    assert_eq!(h, 2.0 * 16.0 + 2.0);
+    assert_eq!(chip_rows(&[], 200.0, None), (Vec::new(), 0.0));
+}
+
+#[test]
+fn browser_layout_parts_are_the_spec_s() {
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(920.0, 419.0));
+    // Two chip rows (16 + 2 + 16).
+    let at = browser_layout(screen, 300.0, 34.0);
+    assert_eq!(
+        at.panel,
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 419.0))
+    );
+    assert_eq!(
+        at.search,
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 26.0))
+    );
+    assert_eq!(at.chips_top, 30.0);
+    // Search + 4 + chips + 6.
+    assert_eq!(at.body_top, 70.0);
+    assert_eq!(
+        at.sidebar,
+        Rect::from_min_max(pos2(0.0, 70.0), pos2(104.0, 345.0))
+    );
+    assert_eq!(
+        at.results,
+        Rect::from_min_max(pos2(105.0, 70.0), pos2(300.0, 345.0))
+    );
+    assert_eq!(
+        at.preview,
+        Rect::from_min_size(pos2(0.0, 345.0), vec2(300.0, 54.0))
+    );
+    assert_eq!(
+        at.footer,
+        Rect::from_min_size(pos2(0.0, 399.0), vec2(300.0, 20.0))
+    );
+}
+
+#[test]
+fn the_sidebar_places_are_the_list_s_sections() {
+    let labels: Vec<_> = sidebar_sections()
+        .iter()
+        .map(|(label, _)| *label)
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "SYNTH",
+            "ECHO",
+            "LEVEL",
+            "FILTER",
+            "MISC",
+            "NOTE EFFECT",
+            "LEMON STUDIO",
+            "PLUGIN INSTRUMENTS",
+            "PLUGIN EFFECTS"
+        ]
+    );
+}
+
+#[test]
+fn a_place_keeps_only_its_section() {
+    let table = sidebar_sections();
+    let all = super::rows("", ModuleOrdering::Category, Takes::Instruments);
+    assert_eq!(
+        names(&rows_for_place(all, None, &table)),
+        names(&super::rows("", ModuleOrdering::Category, Takes::Instruments))
+    );
+    // ECHO, place 1: its header and its entries.
+    let echo = rows_for_place(
+        super::rows("", ModuleOrdering::Category, Takes::Instruments),
+        Some(1),
+        &table,
+    );
+    assert_eq!(
+        names(&echo),
+        [
+            "ECHO",
+            "Reverb",
+            "Reverb 2",
+            "Lemon Reverb",
+            "Tape Delay",
+            "Trance Delay"
+        ]
+    );
+    // A-Z has no header row to keep.
+    let echo = rows_for_place(
+        super::rows("", ModuleOrdering::AZ, Takes::Instruments),
+        Some(1),
+        &table,
+    );
+    assert_eq!(
+        names(&echo),
+        ["Lemon Reverb", "Reverb", "Reverb 2", "Tape Delay", "Trance Delay"]
+    );
+    // A query that matches nothing in the place leaves the list empty, header included.
+    let echo = rows_for_place(
+        super::rows("zzz", ModuleOrdering::Category, Takes::Instruments),
+        Some(1),
+        &table,
+    );
+    assert!(echo.is_empty());
+}
+
+#[test]
+fn row_meta_is_a_plugin_a_note_effect_or_the_section_of_a_search_hit() {
+    let table = sidebar_sections();
+    assert_eq!(row_meta(Entry::Module(51), "", &table), Some("MIDI effect"));
+    assert_eq!(row_meta(Entry::Module(32), "", &table), None);
+    assert_eq!(
+        row_meta(
+            Entry::Plugin(PluginEntry {
+                uid: "vst3:press",
+                name: "Press (VST3)",
+                instrument: false,
+            }),
+            "",
+            &table
+        ),
+        Some("plug-in")
+    );
+    // A search hit shows the section it was found in.
+    assert_eq!(row_meta(Entry::Module(32), "rev", &table), Some("ECHO"));
+    assert_eq!(row_meta(Entry::Module(51), "arp", &table), Some("NOTE EFFECT"));
+}
+
+#[test]
+fn the_sample_map_kind_colours_are_the_user_agent_sheet_s() {
+    let color = |kind: &str| {
+        SAMPLE_KIND_COLORS
+            .iter()
+            .find(|(name, _)| *name == kind)
+            .map(|(_, hex)| Rgba::hex(*hex).to_color32())
+    };
+    assert_eq!(color("kick"), Some(Color32::from_rgb(0xD0, 0x6E, 0x5E)));
+    assert_eq!(color("snare"), Some(Color32::from_rgb(0x73, 0xAA, 0xC0)));
+    assert_eq!(color("clap"), Some(Color32::from_rgb(0x5E, 0xC0, 0xB0)));
+    assert_eq!(color("other"), Some(Color32::from_rgb(0x8A, 0x86, 0x80)));
+    assert_eq!(color("nope"), None);
+}
+
+struct PanelRig {
+    ctx: Context,
+    panel: BrowserPanel,
+    time: f64,
+    action: Option<BrowserPanelAction>,
+    shapes: Vec<ClippedShape>,
+}
+
+impl PanelRig {
+    /// The docked panel just opened over a channel that takes instruments.
+    fn new() -> Self {
+        let mut rig = Self {
+            ctx: Context::default(),
+            panel: BrowserPanel {
+                open: true,
+                ..Default::default()
+            },
+            time: 0.0,
+            action: None,
+            shapes: Vec::new(),
+        };
+        for _ in 0..30 {
+            rig.frame(vec![]);
+        }
+        rig
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += 1.0 / 60.0;
+        let raw = RawInput {
+            screen_rect: Some(SCREEN),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let (theme, m) = (theme_by_id(0), metrics());
+        let cx = UiCtx {
+            theme: &theme,
+            m: &m,
+        };
+        let panel = &mut self.panel;
+        let mut action = None;
+        let output = self.ctx.run(raw, |ctx| {
+            action = panel.show(ctx, &cx, Takes::Instruments);
+        });
+        self.action = action;
+        self.shapes = output.shapes;
+    }
+
+    fn button(&mut self, pos: Pos2, button: PointerButton, pressed: bool) {
+        self.frame(vec![Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    fn click(&mut self, pos: Pos2) -> Option<BrowserPanelAction> {
+        self.frame(vec![Event::PointerMoved(pos)]);
+        self.button(pos, PointerButton::Primary, true);
+        self.button(pos, PointerButton::Primary, false);
+        self.action
+    }
+
+    fn press_escape(&mut self) {
+        self.frame(vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+
+    fn texts(&self) -> Vec<(String, Rect)> {
+        self.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.texts().iter().any(|(t, _)| t == text)
+    }
+
+    fn text_at(&self, text: &str) -> Pos2 {
+        let texts = self.texts();
+        let found = texts.iter().find(|(t, _)| t == text);
+        found
+            .unwrap_or_else(|| panic!("{text} not drawn: {texts:?}"))
+            .1
+            .center()
+    }
+
+    /// The size of the font `text` was drawn in.
+    fn font_size(&self, text: &str) -> f32 {
+        let size = self.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(t.galley.job.sections[0].format.font_id.size)
+            }
+            _ => None,
+        });
+        size.unwrap_or_else(|| panic!("{text} not drawn"))
+    }
+}
+
+#[test]
+fn the_docked_panel_is_300_wide_at_the_left_with_the_suhina_face() {
+    let mut rig = PanelRig::new();
+    assert!(rig.shows("Search") && rig.shows("A-Z") && rig.shows("Category"));
+    assert!(rig.shows("List") && rig.shows("Sample map"));
+    assert!(rig.shows("Library") && rig.shows("SYNTH"));
+    assert!(rig.shows("Paste") && rig.shows("3x Osc"));
+    // The panel's fill, 300 wide, full height.
+    let fill = theme_by_id(0).colors.module_fill.to_color32();
+    let panel = rig
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            Shape::Rect(r) if r.fill == fill && r.rect.width() == 300.0 && r.rect.height() == 800.0 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("the panel");
+    assert_eq!(panel, Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 800.0)));
+    // A row's pick.
+    let at = rig.text_at("3x Osc");
+    assert_eq!(rig.click(at), Some(BrowserPanelAction::Pick(39)));
+    // The A-Z chip reorders: the list is alphabetical, with no section rows.
+    let mut rig = PanelRig::new();
+    let chip = rig.text_at("A-Z");
+    assert_eq!(rig.click(chip), None);
+    assert_eq!(rig.panel.sort, ModuleOrdering::AZ);
+    assert!(rig.text_at("3x Osc").y < rig.text_at("Analyzer").y);
+    // The Map chip switches the results to the empty state.
+    let map = rig.text_at("Sample map");
+    assert_eq!(rig.click(map), None);
+    assert_eq!(rig.panel.mode, BrowserMode::Map);
+    assert!(rig.shows("No samples to map yet"));
+    // Escape closes.
+    let mut rig = PanelRig::new();
+    rig.press_escape();
+    assert_eq!(rig.action, Some(BrowserPanelAction::Close));
+}
+
+#[test]
+fn the_sidebar_place_filters_the_list_and_a_second_tap_lets_go() {
+    let mut rig = PanelRig::new();
+    assert!(rig.shows("Tape Delay") && rig.shows("3x Osc"));
+    let echo = rig.text_at("ECHO");
+    assert_eq!(rig.click(echo), None);
+    assert_eq!(rig.panel.place, Some(1));
+    assert!(rig.shows("Tape Delay") && !rig.shows("3x Osc"));
+    let echo = rig.text_at("ECHO");
+    assert_eq!(rig.click(echo), None);
+    assert_eq!(rig.panel.place, None);
+    assert!(rig.shows("3x Osc"));
+}
+
+#[test]
+fn every_browser_row_is_17_points_tall_in_12_pt() {
+    let rig = PanelRig::new();
+    let list = browser_layout(SCREEN, 300.0, 34.0).results;
+    let ys: Vec<f32> = ["Paste", "Rack Preset", "Instrument"]
+        .iter()
+        .map(|t| rig.text_at(t).y)
+        .collect();
+    assert_eq!(ys[0], list.top() + 8.5);
+    assert_eq!(ys[1] - ys[0], 17.0);
+    assert_eq!(ys[2] - ys[1], 17.0);
+    let m = metrics();
+    let pt = |s: FontSize| m.font_id(s).size;
+    assert_eq!(rig.font_size("3x Osc"), pt(FontSize::Pt12));
+    assert_eq!(rig.font_size("SYNTH"), pt(FontSize::Pt12));
+}

@@ -4,12 +4,16 @@
 //! Quantize, Humanize and Snap to scale are a [`PianoRollAction::Resync`].
 //!
 //! Layout inside the rect it is given: the ruler strip on top, with the snap button in its left corner (the close X is
-//! the app's, shared by the bottom editors: [`crate::ui::split::close_button`]); a vertical mini keyboard on the left;
-//! the note grid in the rest, over the graph lane (`Vel` / `Pan`, [`graph_lane`]) while its tab shows it. The x axis
-//! is the clip's content (tick 0 = content start). The grid background: no beat bands; rows light by scale and
-//! instrument range, lit by selection and sound, the shared adaptive beat marks, root lines, and black α 0.15 past the
-//! loop end ([`paint_grid`], [`paint_notes`]). With Settings `Show key names` on, a note wide enough names its key on
-//! it, `C5` or `F#4` (#154: the octave as the key column's C labels). The channel's name sits at the
+//! the app's, shared by the bottom editors: [`crate::ui::split::close_button`]); a scale strip and a vertical mini
+//! keyboard on the left (Suhina's 26 px strip naming the octaves and 60 px key column, [`paint_strip`],
+//! [`paint_keys`]); the note grid in the rest, over the graph lane (`Vel` / `Pan`, [`graph_lane`]) while its tab shows
+//! it. The x axis is the clip's content (tick 0 = content start). The grid background: the window background, scale
+//! rows #23221F and the others #1A1917 (theme 9; derived from `background` and `module_fill` elsewhere), lit by
+//! selection and sound, 1 px `panel_hover` row lines (`border_strong` under C), the shared adaptive beat marks as
+//! 1 px `border` lines and bar lines as `border_strong`, and black α 90/255 past the loop end ([`paint_grid`],
+//! [`paint_notes`]). Notes are 4 pt bars in the channel colour centred on their rows (Camila 2026-12-07: colour in harmony with the clip's colour, 4 pt, following the keys), their brightness their velocity;
+//! a selected note carries a 1 px `text` inset. With Settings `Show key names` on, the key column names its in-scale
+//! keys, `C5` or `F#4` (#154: the octave as the key column's C labels). The channel's name sits at the
 //! grid's top-left, under the ruler (#154, Honeydew's own: [`paint_name`]).
 //!
 //! Gestures on the grid, each decided from its touch-down by the shared law ([`gesture::is_long`],
@@ -158,7 +162,7 @@ use crate::ui::keyboard::{key_name, octave_label};
 use crate::ui::popup::{self, PopupItem};
 use crate::ui::region::{self, RegionOp, TimeRange};
 use crate::ui::scroller::{self, Axis, Scroller, X, Y, Zones};
-use crate::ui::timeline::{self, KnobGesture, PlayheadKnob, RangeRuler, RangeSelect, vline_px};
+use crate::ui::timeline::{self, KnobGesture, PlayheadKnob, RangeRuler, RangeSelect};
 use crate::ui::widgets::{self, SnapTouch};
 use crate::ui::{Finger, UiCtx, fingers, focus_lost, gesture, pinch_press, primary_down_live};
 
@@ -168,8 +172,14 @@ pub use notes::{GridSize, Snap, SnapMode};
 const BEAT: f64 = PPQ as f64;
 
 // Sizes in U, from the playlist's proportions.
-/// The key column, as wide as the playlist's track headers.
-const KEYS_W: f32 = 1.5;
+/// The scale strip left of the keys (Suhina's 26 px: 26 / 26.67 pt a U on the Find X8).
+const STRIP_W: f32 = 1.0;
+/// The key column, Suhina's 60 px (60 / 26.67 pt a U on the Find X8), not the playlist's track headers.
+const KEYS_W: f32 = 2.25;
+/// A black key is this share of the key column wide (Suhina keys.rs).
+const BLACK_KEY_SHARE: f32 = 2.0 / 3.0;
+/// A note's bar is 4 pt tall (Camila: 4 / 26.67 pt a U), centred on its row.
+const NOTE_H_U: f32 = 0.15;
 /// Default beat width and key-row height, and their zoom ranges (#171, #175: zoomed out, a few hundred bars and all
 /// 128 keys fit a phone's roll; zoomed in, a 1/128 note is a U wide). Rows never shrink past filling the grid with
 /// the 128 keys.
@@ -177,11 +187,15 @@ const BEAT_U: f32 = 2.0;
 const BEAT_U_RANGE: [f32; 2] = [1.0 / 32.0, 32.0];
 const ROW_U: f32 = 0.5;
 const ROW_U_RANGE: [f32; 2] = [1.0 / 16.0, 4.0];
-/// The vertical key column: a C row's channel-colour bar is 0.1 U wide (ceil to whole px), its label starts 0.08 U
-/// after the bar at 0.95 × the row height (its cap height half the row), up to 12 pt; below 6 pt the row has no label.
-const ROOT_BAR: f32 = 0.1;
-const LABEL_GAP: f32 = 0.08;
+/// The vertical key column: a C row's label sits 5 px (0.19 U) in from the column's right edge, a black key's
+/// 4 px (0.15 U) in from its tip (Suhina keys.rs); the key names are the row font, up to 12 pt, none below 6 pt.
+const KEY_NAME_INSET: f32 = 0.19;
+const BLACK_NAME_INSET: f32 = 0.15;
+/// The key names are the row font, up to 12 pt, none below 6 pt.
 const LABEL_SHARE: f32 = 0.95;
+/// A C row's white is this far from the black key toward the white (Suhina Bone's white #C9C4BB to white_c
+/// #ABA69C, ~0.14).
+const WHITE_C_MIX: f32 = 0.14;
 const LABEL_PT: [f32; 2] = [6.0, 12.0];
 /// The channel's name at the grid's top-left (#154): its plate's inset from the grid's corner and its text's padding
 /// in it (x, y), the widest name before an ellipsis, and the plate's `background` alpha.
@@ -190,9 +204,15 @@ const NAME_PAD: [f32; 2] = [0.2, 0.05];
 const NAME_W: f32 = 8.0;
 const NAME_ALPHA: f32 = 0.6;
 
+/// The key column's sheen (Suhina keys.rs, Bone): dark on a white key's left, light on its right, light on a
+/// black key.
+const SHEEN_LEFT: Color32 = Color32::from_rgba_unmultiplied(29, 28, 26, 51);
+const SHEEN_RIGHT: Color32 = Color32::from_rgba_unmultiplied(255, 255, 255, 56);
+const BLACK_SHEEN: Color32 = Color32::from_rgba_unmultiplied(255, 255, 255, 41);
+
 // Colour treatments of theme roles.
-/// Ghost notes: their channel colour at this alpha (0.35 read too bold, #94).
-pub(crate) const GHOST_ALPHA: f32 = 0.2;
+/// Ghost notes: their channel colour at this alpha (Suhina's 0.25).
+pub(crate) const GHOST_ALPHA: f32 = 0.25;
 /// A slide note's stripes (#130): `background` at this alpha, this many U wide and apart; its ▶ is this share of the
 /// row's height wide.
 const SLIDE_ALPHA: f32 = 0.4;
@@ -200,9 +220,14 @@ const SLIDE_STRIPE: [f32; 2] = [0.06, 0.3];
 const SLIDE_ARROW: f32 = 0.6;
 /// Rows that sound or hold a selected note: the channel colour at this alpha.
 const LIT_ALPHA: f32 = 0.1;
-/// The graph lane: its guides' and its (and the grid's) past-the-end overlay's black alpha (0.2 and 0.15).
+/// The graph lane: its guides' black alpha (0.2) and the grid's past-the-end overlay's black alpha (Suhina shades
+/// the grid past the loop end at 90/255, the lane at 0.15).
 const GUIDE_ALPHA: u8 = 51;
+const PAST_END_GRID_ALPHA: u8 = 90;
 const PAST_END_LANE_ALPHA: u8 = 38;
+/// The velocity lane's remembered height fraction: Suhina's 72 px default is ~0.2 of the Find X8 editor below the
+/// ruler (349 pt in the rig, 371 pt on the phone); the tab drag resizes it after that.
+const LANE_F: f32 = 0.2;
 /// Room to scroll past the loop end or the last note, in bars.
 const TAIL_BARS: f64 = 2.0;
 /// `Transpose by...`: the vertical drag, in U, that makes a semitone (the default key row).
@@ -495,7 +520,10 @@ impl PianoRoll {
             gesture: Gesture::Idle,
             menu: None,
             region: RangeSelect::default(),
-            graph: GraphLane::default(),
+            graph: GraphLane {
+                f: LANE_F,
+                ..GraphLane::default()
+            },
             graph_drag: None,
             value_snap: [ValueSnap::OFF; 2],
             graph_tab_shift: 0.0,
@@ -649,8 +677,12 @@ impl PianoRoll {
         // Below the ruler: the grid, and under it the graph lane while it shows, sized by the editor's height below
         // its top window margin (0 here: the whole rect, ruler included).
         let (body, lane) = self.graph.split_below(rect, ruler.bottom(), m);
-        // The key column, then a t gap: the grid and the time ruler start after it (the header column's rule).
-        let keys = body.with_max_x(rect.left() + m.u(KEYS_W));
+        // The scale strip, then the key column, then a t gap: the grid and the time ruler start after it (the header
+        // column's rule).
+        let strip = body.with_max_x(rect.left() + m.u(STRIP_W));
+        let keys = body
+            .with_min_x(strip.right())
+            .with_max_x(strip.right() + m.u(KEYS_W));
         let grid = body.with_min_x(keys.right() + m.t());
         let id = Id::new("piano_roll");
         self.recording = opts.recording;
@@ -769,7 +801,7 @@ impl PianoRoll {
             (events, &self.selected),
             &ghosts,
             past,
-            (color, opts.key_names.then_some(opts.middle_c_is_c4)),
+            color,
             cx,
         );
         // The playhead line's slot: over the notes, under their handles, the marquee and the floating row.
@@ -815,9 +847,10 @@ impl PianoRoll {
             &g,
             (opts.middle_c_is_c4, opts.key_names),
             project_scale(song),
-            color,
+            &rows.lit,
             cx,
         );
+        paint_strip(&ui.painter_at(strip), strip, &g, opts.middle_c_is_c4, cx);
         if let Some(lane) = lane {
             let preview = preview.as_deref();
             self.graph_lane(
@@ -829,6 +862,12 @@ impl PianoRoll {
                 color,
                 cx,
                 &mut actions,
+            );
+            // Suhina: the lane's top edge is a 1 px `border_strong` line over it.
+            ui.painter().hline(
+                lane.x_range(),
+                lane.top() + 0.5,
+                egui::Stroke::new(1.0, cx.theme.colors.border_strong.to_color32()),
             );
         } else {
             // The lane went mid-drag: the drag ends as its release would.
@@ -893,15 +932,15 @@ impl PianoRoll {
         line_painter.set(line_slot, timeline::playhead_line_shapes(grid, x, cx));
 
         // Buttons last, so they sit on top.
-        // The ruler row's left cell, 1.5 U × (ruler h − 1 px).
+        // The ruler row's cell over the key column, 2.25 U × (ruler h − 1 px).
         let snap_cell = Rect::from_min_size(
-            corner.min,
+            pos2(keys.left(), corner.top()),
             vec2(m.u(KEYS_W), corner.height() - 1.0 / m.ppp()),
         );
         let snap_center = snap_cell.center();
         self.snap_button(ui, id, snap_cell, color.to_color32(), cx);
         // The graph lane's tab, centred on the key column's right edge (plus the place a drag gave it, PR #87).
-        let tab_x = (rect.left() + m.u(KEYS_W), &mut self.graph_tab_shift);
+        let tab_x = (rect.left() + m.u(STRIP_W + KEYS_W), &mut self.graph_tab_shift);
         let below = (rect, ruler.bottom());
         let ink = color.to_color32();
         (self.graph).tab_below(ui, cx, id.with("graph tab"), below, tab_x, ink);
@@ -1848,7 +1887,8 @@ impl PianoRoll {
         actions: &mut Vec<PianoRollAction>,
     ) {
         let (m, colors) = (cx.m, &cx.theme.colors);
-        let list_w = m.u(KEYS_W);
+        // The list column spans the scale strip and the key column, so the value area starts at the grid's x.
+        let list_w = m.u(STRIP_W + KEYS_W);
         let labels = &graph_lane::ROLL_LABELS;
         let list = id.with("graph list");
         let content = graph_lane::frame(
@@ -1965,7 +2005,8 @@ impl PianoRoll {
         }
         let tints = graph_lane::hit_tints(colors, color, prop);
         let events = preview.unwrap_or_else(|| self.clip(song).map_or(&[][..], |c| &c.events));
-        // A stem and a cap.
+        // A stem and a cap: Suhina's velocity stem is a 1 px line from the lane's foot (or the Pan centre) up to
+        // the velocity, a 5 × 2 head there, and a 1 px line along the note's length at the head's height.
         let mark = |pos: f64, len: f64, v: u16, ink: Color32| {
             let x0 = m.round_px(g.x(pos));
             let x1 = g.x(pos + len).max(x0 + px);
@@ -1974,9 +2015,17 @@ impl PianoRoll {
                 _ => bottom,
             };
             let y = cap_y(v);
-            let stem = Rect::from_x_y_ranges(x0..=x0 + 4.0 * px, y.min(from)..=y.max(from));
-            painter.rect_filled(stem, 0.0, ink);
-            painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, y..=y + 2.0 * px), 0.0, ink);
+            painter.rect_filled(
+                Rect::from_x_y_ranges(x0..=x0 + px, y.min(from)..=y.max(from)),
+                0.0,
+                ink,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x0 - 2.0 * px, y - px), pos2(x0 + 3.0 * px, y + px)),
+                0.0,
+                ink,
+            );
+            painter.rect_filled(Rect::from_x_y_ranges(x0..=x1, y..=y + px), 0.0, ink);
         };
         for ghost in ghosts {
             let v = match prop {
@@ -2000,7 +2049,13 @@ impl PianoRoll {
                 let (Some((pos, len, _)), Some(v)) = (note(e), prop.get(e)) else {
                     continue;
                 };
-                mark(pos, len, v, graph_lane::hit_color(&tints, prop, v, pass));
+                // A selected note's stem is `text.primary` (Suhina's `velocity[selected]`).
+                let ink = if pass {
+                    colors.text.to_color32()
+                } else {
+                    graph_lane::hit_color(&tints, prop, v, pass)
+                };
+                mark(pos, len, v, ink);
             }
         }
         // The value under a dragging finger, on its cap's row ([`value_label`]).
@@ -2738,10 +2793,11 @@ pub(crate) struct Rows {
     pub root: u8,
 }
 
-/// Grid background steps 1–6: `controlFill` over the 128 key rows (from beat 0 when scrolled before it), the light
-/// rows, every row's 1 px `background` α 0.3 top and bottom lines, the lit rows, the shared adaptive beat marks
-/// ([`marks`](crate::ui::drum_grid::edit::marks): `background`, 4 px bar, 2 px beat, 1 px finer, at least 0.6 U apart, w px from ⌊w/2⌋ px left of the
-/// mark) and the root rows' 2 px `background` line at trunc(row bottom) − 2 px. Steps 7–9 are [`paint_notes`]'.
+/// Grid background steps 1–6 (Suhina's row fills): `background` over the 128 key rows (from beat 0 when scrolled
+/// before it), the scale rows #23221F (`background` 75 % toward `module_fill` on theme 9) and the others #1A1917
+/// (`background` at 0.88), the root rows `panel_hover`, every row's 1 px `panel_hover` line at its foot
+/// (`border_strong` under C), the lit rows, and the shared adaptive beat marks as 1 px lines ([`paint_marks`]).
+/// Steps 7–9 are [`paint_notes`]'.
 fn paint_grid(
     painter: &egui::Painter,
     grid: Rect,
@@ -2760,17 +2816,28 @@ fn paint_grid(
         return;
     }
     let area = Rect::from_x_y_ranges(xs, keys).intersect(grid);
-    painter.rect_filled(area, 0.0, c.control_fill.to_color32());
+    painter.rect_filled(area, 0.0, bg);
     let shown = (g.key(grid.bottom()).unwrap_or(0)..=g.key(grid.top()).unwrap_or(TOP_KEY)).rev();
     let row = |key: u8| Rect::from_x_y_ranges(xs, g.y(key)..=g.y(key) + g.row_h);
-    let light = c.module_fill.to_color32();
-    for key in shown.clone().filter(|&k| rows.light[usize::from(k)]) {
-        painter.rect_filled(row(key), 0.0, light);
+    let scale_row = mix(c.background, c.module_fill, 0.75);
+    let other_row = bg.gamma_multiply(0.88);
+    let root_row = c.panel_hover.to_color32();
+    for key in shown.clone() {
+        let k = usize::from(key);
+        let fill = if key % 12 == rows.root && rows.light[k] {
+            root_row
+        } else if rows.light[k] {
+            scale_row
+        } else {
+            other_row
+        };
+        painter.rect_filled(row(key), 0.0, fill);
     }
-    let line = bg.gamma_multiply(0.3);
+    let weak = c.panel_hover.to_color32();
+    let strong = c.border_strong.to_color32();
     for key in shown.clone() {
         let r = row(key);
-        painter.rect_filled(r.with_max_y(r.top() + px), 0.0, line);
+        let line = if key % 12 == 0 { strong } else { weak };
         painter.rect_filled(r.with_min_y(r.bottom() - px), 0.0, line);
     }
     let lit = color.to_color32().gamma_multiply(LIT_ALPHA);
@@ -2778,19 +2845,12 @@ fn paint_grid(
         painter.rect_filled(row(key), 0.0, lit);
     }
     paint_marks(painter, area.with_min_x(grid.left()), g, sig, cx);
-    for key in shown.filter(|&k| k % 12 == rows.root) {
-        let y = m.floor_px(row(key).bottom()) - 2.0 * px;
-        painter.rect_filled(
-            Rect::from_x_y_ranges(grid.x_range(), y..=y + 2.0 * px),
-            0.0,
-            bg,
-        );
-    }
 }
 
 /// The shared adaptive beat marks over `area`'s height between its left and right edges, ticks as `g` maps them
-/// ([`marks`](crate::ui::drum_grid::edit::marks): `background`, 4 px bar, 2 px beat, 1 px finer, at least 0.6 U apart, w px from ⌊w/2⌋ px left of the
-/// mark), or a fixed grid size's lines ([`grid_lines`], #53): the grid's (step 5) and the graph lane's.
+/// ([`grid_lines`](crate::ui::drum_grid::edit::grid_lines), #53): Suhina draws every grid line 1 px, bar lines in
+/// `border_strong` and the rest in `border` — the shared 4/2/1 px widths only say which line is a bar. The grid's
+/// (step 5) and the graph lane's.
 fn paint_marks(
     painter: &egui::Painter,
     area: Rect,
@@ -2798,26 +2858,43 @@ fn paint_marks(
     (sig, size): (TimeSig, GridSize),
     cx: &UiCtx,
 ) {
-    let (m, bg) = (cx.m, cx.theme.colors.background.to_color32());
+    let (m, c) = (cx.m, &cx.theme.colors);
     let px = 1.0 / m.ppp();
     let (t0, t1) = (g.tick(area.left()), g.tick(area.right()));
     for (tick, w) in grid_lines(t0, t1, g.beat_w, m.u(1.0), sig, MARK_GAP, size) {
-        let x = m.round_px(g.x(tick)) - (w / 2.0).floor() * px;
-        vline_px(painter, x, area.y_range(), w, bg, m);
+        let x = m.round_px(g.x(tick));
+        let ink = if w >= 4.0 {
+            c.border_strong
+        } else {
+            c.border
+        }
+        .to_color32();
+        painter.rect_filled(
+            Rect::from_x_y_ranges(x..=x + px, area.y_range()),
+            0.0,
+            ink,
+        );
     }
 }
 
-/// Grid background steps 7–9: the ghost notes, black α 0.15 `past` the clip's loop end, then the notes in `color`, and
-/// with `names` (the octave numbering, `middle_c_is_c4`: Settings `Show key names` is on) their key names (#154): the
-/// key column's label font, in `background`, 0.08 U in from the note's left (after a slide's ▶), only on a note wide
-/// enough for it and that gap on both sides.
+/// A note's fill: the channel colour, its brightness its velocity (Camila 2026-12-07: colour in harmony
+/// with the clip's colour, 4 pt, following the keys).
+fn note_fill(color: Rgba, velocity: u8) -> Color32 {
+    color.to_color32().gamma_multiply(0.45 + 0.55 * f32::from(velocity) / 255.0)
+}
+
+/// Grid background steps 7–9: the ghost notes (their channel colour at [`GHOST_ALPHA`], plain rectangles with no
+/// name, edge or stem), black α 90/255 `past` the clip's loop end, then the notes: 4 pt bars in the channel colour centred on their
+/// rows ([`note_fill`], Camila 2026-12-07 — colour in harmony with the clip's colour, so no name fits on one), a slide note's stripes and ▶
+/// over its bar, and a selected note's 1 px `text` inset. A note past the loop end is dimmed to 0.45 of its fill.
+/// Honeydew notes have no per-note mute, so Suhina's dashed muted outline has nothing to attach to.
 fn paint_notes(
     painter: &egui::Painter,
     g: &Geom,
     (events, selected): (&[Event], &[bool]),
     ghosts: &[Ghost],
     past: Option<Rect>,
-    (color, names): (Rgba, Option<bool>),
+    color: Rgba,
     cx: &UiCtx,
 ) {
     let (theme, m) = (cx.theme, cx.m);
@@ -2838,40 +2915,41 @@ fn paint_notes(
         );
     }
     if let Some(past) = past {
-        painter.rect_filled(past, 0.0, Color32::from_black_alpha(PAST_END_LANE_ALPHA));
+        painter.rect_filled(past, 0.0, Color32::from_black_alpha(PAST_END_GRID_ALPHA));
     }
-    let (normal, pale) = (
-        color.to_color32(),
-        mix(color, theme.colors.text, graph_lane::SELECTED_TINT),
-    );
-    let ink = theme.colors.background.to_color32();
-    let font = names.and(label_font(g, m));
+    let past_left = past.map(|p| p.left());
+    let text32 = theme.colors.text.to_color32();
     for (i, e) in events.iter().enumerate() {
-        if let Some(r) = g.note_rect(e) {
-            let fill = if selected.get(i) == Some(&true) {
-                pale
-            } else {
-                normal
-            };
-            let r = cell(r);
-            painter.rect_filled(r, 0.0, fill);
-            let &Event::Note { key, slide, .. } = e else {
-                continue;
-            };
-            if slide {
-                paint_slide(painter, r, ink, m);
-            }
-            if let (Some(c4), Some(font)) = (names, &font)
-                && painter.clip_rect().intersects(r)
-            {
-                let gap = m.u(LABEL_GAP);
-                let left = gap + if slide { SLIDE_ARROW * r.height() } else { 0.0 };
-                let text = painter.layout_no_wrap(key_name(key, true, c4), font.clone(), ink);
-                if left + text.size().x + gap <= r.width() {
-                    let at = pos2(r.left() + left, r.center().y - text.size().y / 2.0);
-                    painter.galley(at, text, ink);
-                }
-            }
+        let Some(r) = g.note_rect(e) else {
+            continue;
+        };
+        let &Event::Note {
+            velocity, slide, ..
+        } = e
+        else {
+            continue;
+        };
+        let r = cell(r);
+        let h = m.u(NOTE_H_U).min(r.height());
+        let bar = Rect::from_min_max(
+            pos2(r.left(), r.center().y - h / 2.0),
+            pos2(r.right(), r.center().y + h / 2.0),
+        );
+        let mut fill = note_fill(color, velocity);
+        if past_left.is_some_and(|left| bar.left() >= left) {
+            fill = fill.gamma_multiply(0.45);
+        }
+        painter.rect_filled(bar, 0.0, fill);
+        if slide {
+            paint_slide(painter, bar, text32, m);
+        }
+        if selected.get(i) == Some(&true) {
+            painter.rect_stroke(
+                bar,
+                0.0,
+                egui::Stroke::new(px, text32),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 }
@@ -2882,12 +2960,12 @@ fn label_font(g: &Geom, m: &crate::metrics::Metrics) -> Option<egui::FontId> {
     (pts >= LABEL_PT[0]).then(|| m.font_id_pt(pts.min(LABEL_PT[1])))
 }
 
-/// The channel's `name` at the `grid`'s top-left, just under the ruler (#154, Honeydew's own): FontSize 10 in the
+/// The channel's `name` at the `grid`'s top-left, just under the ruler (#154, Honeydew's own): 12 pt in the
 /// channel colour `ink` on a `background` α 0.6 plate, cut to 8 U (or half the grid) with an end ellipsis. A label
 /// only: touches go through to the grid.
 fn paint_name(painter: &egui::Painter, grid: Rect, name: &str, ink: Color32, cx: &UiCtx) {
     let m = cx.m;
-    let font = m.font_id(crate::metrics::FontSize::Pt10);
+    let font = m.font_id_pt(12.0);
     let room = m.u(NAME_W).min(grid.width() / 2.0);
     let text = widgets::truncated_text(painter, name, font.clone(), room, 0);
     if text.is_empty() {
@@ -2925,49 +3003,147 @@ fn paint_slide(painter: &egui::Painter, r: Rect, ink: Color32, m: &crate::metric
     clip.add(egui::Shape::convex_polygon(arrow, ink, egui::Stroke::NONE));
 }
 
-/// The key column, vertical, keyed as the keyboard is (#77). A full-width row per
-/// key in `whiteKey` or `blackKey` while the key is in the project scale `(root, mask)` (every key under Chromatic),
-/// else in `whiteKeyDisabled` or `blackKeyDisabled`, and a 1 px `background` α 0.3 line where two white keys meet
-/// (under each C and F). Each C has a channel-colour bar down its left edge (the root marker colour) and its octave
-/// label in `blackKeyDisabled` (as a root white key's label), left-aligned after the bar and centred on the row. With
-/// `key_names` every other in-scale key's name (no octave) sits there too, but no black key's under Chromatic, in the
-/// C labels' `blackKeyDisabled` (the keyboard's `whiteKeyDisabled` on a white key read too faint at row size, #77).
+/// The scale strip left of the keys (Suhina keys.rs `draw_strip`): the octaves' names on `module_fill` with a
+/// 1 px `border` on its right. Its pointer chip and zoom drag are not ported: Honeydew tracks no hover key.
+fn paint_strip(
+    painter: &egui::Painter,
+    strip: Rect,
+    g: &Geom,
+    middle_c_is_c4: bool,
+    cx: &UiCtx,
+) {
+    let (c, m) = (&cx.theme.colors, cx.m);
+    let px = 1.0 / m.ppp();
+    painter.rect_filled(strip, 0.0, c.module_fill.to_color32());
+    painter.rect_filled(
+        Rect::from_x_y_ranges(strip.right() - px..=strip.right(), strip.y_range()),
+        0.0,
+        c.border.to_color32(),
+    );
+    let Some(font) = label_font(g, m) else {
+        return;
+    };
+    let rows = g.key(strip.bottom()).unwrap_or(0)..=g.key(strip.top()).unwrap_or(TOP_KEY);
+    for key in rows.filter(|k| k % 12 == 0) {
+        let center = pos2(strip.center().x, g.y(key) + g.row_h / 2.0);
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            octave_label(key, middle_c_is_c4),
+            font.clone(),
+            c.text_secondary.to_color32(),
+        );
+    }
+}
+
+/// A horizontal shading over `rect`, from `left` to `right` (Suhina keys.rs `shade`).
+fn shade(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), left);
+    mesh.colored_vertex(rect.right_top(), right);
+    mesh.colored_vertex(rect.right_bottom(), right);
+    mesh.colored_vertex(rect.left_bottom(), left);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The key column, vertical, keyed as the keyboard is (#77) and drawn as Suhina's (keys.rs): black keys 2/3 of the
+/// column wide, a white key running past a black key's tip to its row's middle, 1 px `border_strong` lines only
+/// under C and F, a darker white on C rows, the sheen shading, and a 2 px scale mark at the right edge (1 px in)
+/// of each in-scale key. Names are right-aligned, 5 px in on a white key and 4 px in on a black key's tip, in the
+/// row font (up to 12 pt, none below 6 pt): C rows always, every other in-scale key with `key_names`. A lit key
+/// (sounding, or holding a selected note) is the accent. The channel-colour bar on C is gone with the old layout.
 fn paint_keys(
     painter: &egui::Painter,
     keys: Rect,
     g: &Geom,
     (middle_c_is_c4, key_names): (bool, bool),
     (root, mask): (u8, u16),
-    color: Rgba,
+    lit: &[bool; 128],
     cx: &UiCtx,
 ) {
     let (c, m) = (&cx.theme.colors, cx.m);
-    painter.rect_filled(keys, 0.0, c.background.to_color32());
     let px = 1.0 / m.ppp();
-    let row = |key: u8| Rect::from_x_y_ranges(keys.x_range(), g.y(key)..=g.y(key) + g.row_h);
+    let black_right = keys.left() + (keys.width() * BLACK_KEY_SHARE).round();
     let black = |key: u8| matches!(key % 12, 1 | 3 | 6 | 8 | 10);
-    let line = c.background.to_color32().gamma_multiply(0.3);
+    let line = c.border_strong.to_color32();
+    let white = c.white_key.to_color32();
+    let white_c = mix(c.white_key, c.black_key, WHITE_C_MIX);
+    let black_fill = c.black_key.to_color32();
+    let accent = c.accent.to_color32();
+    let white_fill = |key: u8| {
+        if lit[usize::from(key)] {
+            accent
+        } else if key % 12 == 0 {
+            white_c
+        } else {
+            white
+        }
+    };
+    let black_fill_of = |key: u8| {
+        if lit[usize::from(key)] {
+            accent
+        } else {
+            black_fill
+        }
+    };
+    painter.rect_filled(keys, 0.0, black_fill);
+    let row = |key: u8| Rect::from_x_y_ranges(keys.x_range(), g.y(key)..=g.y(key) + g.row_h);
     let rows = g.key(keys.bottom()).unwrap_or(0)..=g.key(keys.top()).unwrap_or(TOP_KEY);
     for key in rows.clone() {
-        let fill = match (black(key), in_scale(key, root, mask)) {
-            (false, true) => c.white_key,
-            (false, false) => c.white_key_disabled,
-            (true, true) => c.black_key,
-            (true, false) => c.black_key_disabled,
-        };
         let r = row(key);
-        painter.rect_filled(r, 0.0, fill.to_color32());
-        if matches!(key % 12, 0 | 5) {
-            painter.rect_filled(r.with_min_y(r.bottom() - px), 0.0, line);
+        if black(key) {
+            // The white keys either side run on past the black key's tip, each to the row's middle.
+            let middle = r.center().y.round();
+            let above = Rect::from_min_max(pos2(black_right, r.top()), pos2(r.right(), middle));
+            let below = Rect::from_min_max(pos2(black_right, middle), r.max);
+            painter.rect_filled(above, 0.0, white_fill(key.saturating_add(1).min(127)));
+            painter.rect_filled(below, 0.0, white_fill(key.saturating_sub(1)));
+            let tip = Rect::from_min_max(pos2(black_right, r.top()), r.max);
+            shade(painter, tip, Color32::TRANSPARENT, SHEEN_RIGHT);
+            let cap = Rect::from_min_max(r.min, pos2(black_right, r.bottom()));
+            painter.rect_filled(cap, 0.0, black_fill_of(key));
+            shade(painter, cap, Color32::TRANSPARENT, BLACK_SHEEN);
+        } else {
+            painter.rect_filled(r, 0.0, white_fill(key));
+            let split = r.left() + r.width() * BLACK_KEY_SHARE;
+            shade(
+                painter,
+                Rect::from_min_max(r.min, pos2(split, r.bottom())),
+                SHEEN_LEFT,
+                Color32::TRANSPARENT,
+            );
+            shade(
+                painter,
+                Rect::from_min_max(pos2(split, r.top()), r.max),
+                Color32::TRANSPARENT,
+                SHEEN_RIGHT,
+            );
+            // White keys meet only between E and F and between B and C.
+            if matches!(key % 12, 0 | 5) {
+                painter.rect_filled(r.with_min_y(r.bottom() - px), 0.0, line);
+            }
         }
     }
-    let bar = (m.u_px() * ROOT_BAR).ceil() * px;
     let font = label_font(g, m);
     let chromatic = mask == SCALE_MASKS[CHROMATIC];
     for key in rows {
         let r = row(key);
+        if mask != SCALE_MASKS[CHROMATIC] && in_scale(key, root, mask) {
+            let mark = Rect::from_min_max(
+                pos2(r.right() - 3.0 * px, r.top()),
+                pos2(r.right() - px, r.bottom()),
+            );
+            let ink = if key % 12 == root {
+                c.text_value
+            } else {
+                c.text_secondary
+            }
+            .to_color32();
+            painter.rect_filled(mark, 0.0, ink);
+        }
         let text = if key % 12 == 0 {
-            painter.rect_filled(r.with_max_x(r.left() + bar), 0.0, color.to_color32());
             octave_label(key, middle_c_is_c4)
         } else if key_names && in_scale(key, root, mask) && !(black(key) && chromatic) {
             key_name(key, false, middle_c_is_c4)
@@ -2975,15 +3151,31 @@ fn paint_keys(
             continue;
         };
         if let Some(font) = &font {
+            let right = if black(key) {
+                black_right - m.u(BLACK_NAME_INSET)
+            } else {
+                r.right() - m.u(KEY_NAME_INSET)
+            };
+            let ink = if black(key) {
+                c.text_secondary
+            } else {
+                c.text_on_color_dark
+            }
+            .to_color32();
             painter.text(
-                pos2(r.left() + bar + m.u(LABEL_GAP), r.center().y),
-                Align2::LEFT_CENTER,
+                pos2(right, r.center().y),
+                Align2::RIGHT_CENTER,
                 text,
                 font.clone(),
-                c.black_key_disabled.to_color32(),
+                ink,
             );
         }
     }
+    painter.rect_filled(
+        Rect::from_x_y_ranges(keys.right() - px..=keys.right(), keys.y_range()),
+        0.0,
+        line,
+    );
 }
 
 #[cfg(test)]

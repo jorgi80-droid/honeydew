@@ -30,7 +30,8 @@
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{
-    Align, Align2, Area, Context, Id, Key, LayerId, Order, Pos2, Rect, Sense, TextEdit,
+    Align, Align2, Area, Color32, Context, FontId, Id, Key, LayerId, Order, Painter, Pos2, Rect,
+    RichText, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
     emath::TSTransform, pos2, vec2,
 };
 
@@ -39,7 +40,7 @@ use crate::keymap;
 use crate::metrics::{FontSize, Metrics};
 use crate::params::{self, Role};
 use crate::song::{ModuleInstance, Rack, SynthKind};
-use crate::theme::DISABLED_ALPHA;
+use crate::theme::{DISABLED_ALPHA, Rgba};
 use crate::ui::buttons::{close_x, outline_circle_button};
 use crate::ui::picker_preview::{Audition, KEYS_H, KeyStrip, STRIP_H, SampleStrip};
 use crate::ui::popup::{PopupItem, PopupResult};
@@ -1231,6 +1232,947 @@ impl SidePanel {
         if let Some(strip) = &mut self.sample {
             strip.stop();
         }
+    }
+}
+
+// ---- the docked browser panel (Suhina's browser face) ----
+//
+// Honeydew has no file library yet, so the docked panel is the same Modules list the
+// overlay picker shows, laid out as Suhina's browser (`MUSE-PACK/areas/browser.md`,
+// `crates/ui/src/browser/browser_view.rs`): search, wrapping filter chips, a sidebar of
+// places, tree rows with type icons, a preview strip and a footer. The places are the
+// list's own sections — Pinned / Recent / Folders need the library — and the preview
+// strip has no sample to play for a module, so it shows the pick's name and kind. The
+// overlay picker above is untouched: it is a picker, not the browser.
+//
+// Sizes are Suhina's px, in points (a Suhina px is a point on the phone). Text is the
+// uniform 12 pt (Camila's rule), never the spec's 10/9 px: the search hint, the section
+// titles, the names, the meta and the footer count are all 12 pt. Honeydew has no mono
+// font role, so the spec's 9 px mono meta, hints and counts are 12 pt proportional too.
+
+/// Suhina's browser sizes, in points (`browser_view.rs`: `SEARCH` 26, `FILTER` 16,
+/// `SIDEBAR` 104, `BROWSER_ROW` 17, `PREVIEW` 54, `FOOTER` 20).
+pub const BROWSER_SEARCH_H: f32 = 26.0;
+pub const BROWSER_FILTER_H: f32 = 16.0;
+pub const BROWSER_SIDEBAR_W: f32 = 104.0;
+pub const BROWSER_ROW_H: f32 = 17.0;
+pub const BROWSER_PREVIEW_H: f32 = 54.0;
+pub const BROWSER_FOOTER_H: f32 = 20.0;
+/// The plug-ins' Instruments | Effects switch and the columns' header strip
+/// (`browser_view.rs::MODE_SWITCH`): 22 px, not the filter chips' 16.
+pub const BROWSER_MODE_H: f32 = 22.0;
+/// A tree row's indent per level, its lead and its type icon (`INDENT` 12, lead 10,
+/// icon 12, 5 between the icon and the name).
+pub const BROWSER_INDENT: f32 = 12.0;
+pub const BROWSER_LEAD_W: f32 = 10.0;
+pub const BROWSER_ICON: f32 = 12.0;
+pub const BROWSER_ICON_GAP: f32 = 5.0;
+/// A tag dot (`DOT` 6, its hit area 10) and the preview strip's play button (`PLAY` 22).
+pub const BROWSER_DOT: f32 = 6.0;
+pub const BROWSER_DOT_HIT: f32 = 10.0;
+pub const BROWSER_PLAY: f32 = 22.0;
+/// The filter chips: 7 px side padding, 2 px gaps (`FILTER_PAD`, `FILTER_GAP`).
+pub const BROWSER_FILTER_PAD: f32 = 7.0;
+pub const BROWSER_FILTER_GAP: f32 = 2.0;
+/// The gap after the search before the chips, and under the chips before the rule.
+pub const BROWSER_SEARCH_GAP: f32 = 4.0;
+pub const BROWSER_CHIPS_GAP: f32 = 6.0;
+/// The sidebar's inset and a section title's top padding (`PAD` 6, title pad 8).
+pub const BROWSER_PAD: f32 = 6.0;
+pub const BROWSER_SECTION_PAD: f32 = 8.0;
+
+/// The docked panel's width: Suhina's saved default, within its bounds and the share of
+/// the window it may take (`settings.rs`: `BROWSER_WIDTH` 300, `BROWSER_WIDTHS`
+/// (200, 4000), `BROWSER_SHARE` 0.5).
+pub const BROWSER_WIDTH_DEFAULT: f32 = 300.0;
+pub const BROWSER_WIDTH_MIN: f32 = 200.0;
+pub const BROWSER_WIDTH_SHARE: f32 = 0.5;
+
+pub fn docked_width(screen_w: f32) -> f32 {
+    let widest = (screen_w * BROWSER_WIDTH_SHARE).max(BROWSER_WIDTH_MIN);
+    BROWSER_WIDTH_DEFAULT.clamp(BROWSER_WIDTH_MIN, widest)
+}
+
+/// A row's type icon, as Suhina's `browser-icon[kind]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserIconKind {
+    Folder,
+    Midi,
+    Sample,
+    Instrument,
+    Preset,
+    Effect,
+    /// A MIDI effect: the effect's box, in the MIDI colour.
+    MidiEffect,
+    Project,
+}
+
+/// The icon an `Entry` carries in the tree.
+pub fn icon_kind_of(entry: Entry) -> BrowserIconKind {
+    let note = |id| params::module_spec(id).is_some_and(|s| s.role == Role::NoteEffect);
+    match entry {
+        Entry::Synth(_) | Entry::Instrument => BrowserIconKind::Instrument,
+        Entry::Module(id) if note(id) => BrowserIconKind::MidiEffect,
+        Entry::Module(_) => BrowserIconKind::Effect,
+        Entry::Plugin(plugin) if plugin.instrument => BrowserIconKind::Instrument,
+        Entry::Plugin(_) => BrowserIconKind::Effect,
+        Entry::Paste | Entry::RackPreset => BrowserIconKind::Project,
+    }
+}
+
+/// The icon's colour from the user-agent sheet (`browser-icon[kind]`, `browser_view.rs`
+/// `icon_default`): MIDI #F2D541, audio #4FC3F7, instrument and preset #B38BFF, effect
+/// #FF9A3C. A folder and a project have none and take the row's secondary text instead.
+pub fn icon_color(kind: BrowserIconKind) -> Option<Rgba> {
+    match kind {
+        BrowserIconKind::Midi | BrowserIconKind::MidiEffect => Some(Rgba::hex(0xF2D541)),
+        BrowserIconKind::Sample => Some(Rgba::hex(0x4FC3F7)),
+        BrowserIconKind::Instrument | BrowserIconKind::Preset => Some(Rgba::hex(0xB38BFF)),
+        BrowserIconKind::Effect => Some(Rgba::hex(0xFF9A3C)),
+        BrowserIconKind::Folder | BrowserIconKind::Project => None,
+    }
+}
+
+/// Suhina's own stroke icons, 12 px, 1.1 pt strokes (`browser_view.rs::icon`): a
+/// folder, a sample's bars, a MIDI note, a device's box and dot, a preset's bars, a
+/// project's page. `color` is [`icon_color`]'s, or the row's secondary text.
+pub fn paint_browser_icon(painter: &Painter, rect: Rect, kind: BrowserIconKind, color: Color32) {
+    let stroke = Stroke::new(1.1, color);
+    let c = rect.center();
+    match kind {
+        BrowserIconKind::Folder => {
+            let body = Rect::from_center_size(c + vec2(0.0, 1.0), vec2(10.0, 7.0));
+            painter.rect_stroke(body, 0.0, stroke, StrokeKind::Inside);
+            painter.line_segment([body.left_top(), body.left_top() + vec2(4.0, 0.0)], stroke);
+            painter.line_segment(
+                [
+                    body.left_top() + vec2(0.0, -1.5),
+                    body.left_top() + vec2(3.5, -1.5),
+                ],
+                stroke,
+            );
+        }
+        BrowserIconKind::Sample => {
+            for (dx, h) in [(-4.0, 2.0), (-2.0, 5.0), (0.0, 8.0), (2.0, 4.0), (4.0, 2.5)] {
+                painter.line_segment([c + vec2(dx, -h / 2.0), c + vec2(dx, h / 2.0)], stroke);
+            }
+        }
+        BrowserIconKind::Midi => {
+            painter.circle_stroke(c + vec2(-1.5, 2.5), 2.0, stroke);
+            painter.line_segment([c + vec2(0.5, 2.5), c + vec2(0.5, -4.5)], stroke);
+            painter.line_segment([c + vec2(0.5, -4.5), c + vec2(3.5, -3.0)], stroke);
+        }
+        BrowserIconKind::Instrument | BrowserIconKind::Effect | BrowserIconKind::MidiEffect => {
+            let body = Rect::from_center_size(c, Vec2::splat(9.0));
+            painter.rect_stroke(body, 0.0, stroke, StrokeKind::Inside);
+            painter.circle_stroke(c, 2.0, stroke);
+        }
+        BrowserIconKind::Preset => {
+            for (dx, y) in [(-3.0, -1.0), (0.0, 2.0), (3.0, -2.0)] {
+                painter.line_segment([c + vec2(dx, -4.5), c + vec2(dx, 4.5)], stroke);
+                painter.line_segment([c + vec2(dx - 1.5, y), c + vec2(dx + 1.5, y)], stroke);
+            }
+        }
+        BrowserIconKind::Project => {
+            let page = Rect::from_center_size(c, vec2(8.0, 10.0));
+            painter.rect_stroke(page, 0.0, stroke, StrokeKind::Inside);
+            painter.line_segment(
+                [
+                    page.left_top() + vec2(2.0, 3.5),
+                    page.right_top() + vec2(-2.0, 3.5),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    page.left_top() + vec2(2.0, 6.0),
+                    page.right_top() + vec2(-2.0, 6.0),
+                ],
+                stroke,
+            );
+        }
+    }
+}
+
+/// The width of `text` in `font`, for the filter chips.
+fn text_width(ui: &Ui, text: &str, font: FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER)
+        .size()
+        .x
+}
+
+/// Wraps the filter chips (`browser_view.rs::show`): a chip that would pass the area's
+/// right edge starts a new row, and the chip at `switch_at` (List, the List / Sample map
+/// switch) starts its own row too. Returns the rows of chip indices and the chips'
+/// height.
+pub fn chip_rows(
+    widths: &[f32],
+    avail: f32,
+    switch_at: Option<usize>,
+) -> (Vec<Vec<usize>>, f32) {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut row: Vec<usize> = Vec::new();
+    let mut x = 0.0;
+    for (i, &w) in widths.iter().enumerate() {
+        let fresh = switch_at == Some(i) || (!row.is_empty() && x + w > avail);
+        if fresh && !row.is_empty() {
+            rows.push(std::mem::take(&mut row));
+            x = 0.0;
+        }
+        row.push(i);
+        x += w + BROWSER_FILTER_GAP;
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    let h = match rows.len() {
+        0 => 0.0,
+        n => n as f32 * BROWSER_FILTER_H + (n - 1) as f32 * BROWSER_FILTER_GAP,
+    };
+    (rows, h)
+}
+
+/// Where the docked panel's parts go on `screen`, `width` wide at its left edge, with
+/// the chips `chips_h` tall: the search at the top, the chips under it, the sidebar and
+/// the results under a rule, the preview strip and the footer at the bottom.
+pub struct BrowserLayout {
+    pub panel: Rect,
+    pub search: Rect,
+    /// The chips' top, under the search.
+    pub chips_top: f32,
+    /// The rule under the chips, and the top of the sidebar and the results.
+    pub body_top: f32,
+    pub sidebar: Rect,
+    pub results: Rect,
+    pub preview: Rect,
+    pub footer: Rect,
+}
+
+pub fn browser_layout(screen: Rect, width: f32, chips_h: f32) -> BrowserLayout {
+    let panel = Rect::from_min_size(pos2(screen.left(), screen.top()), vec2(width, screen.height()));
+    let search = Rect::from_min_size(panel.min, vec2(width, BROWSER_SEARCH_H));
+    let chips_top = search.bottom() + BROWSER_SEARCH_GAP;
+    let body_top = chips_top + chips_h + BROWSER_CHIPS_GAP;
+    let preview = Rect::from_min_size(
+        pos2(
+            panel.left(),
+            panel.bottom() - BROWSER_FOOTER_H - BROWSER_PREVIEW_H,
+        ),
+        vec2(width, BROWSER_PREVIEW_H),
+    );
+    let footer = Rect::from_min_size(
+        pos2(panel.left(), preview.bottom()),
+        vec2(width, BROWSER_FOOTER_H),
+    );
+    let sidebar = Rect::from_min_max(
+        pos2(panel.left(), body_top),
+        pos2(panel.left() + BROWSER_SIDEBAR_W, preview.top()),
+    );
+    let results = Rect::from_min_max(
+        pos2(sidebar.right() + 1.0, body_top),
+        pos2(panel.right(), preview.top()),
+    );
+    BrowserLayout {
+        panel,
+        search,
+        chips_top,
+        body_top,
+        sidebar,
+        results,
+        preview,
+        footer,
+    }
+}
+
+/// The sidebar's places: the list's own sections, in order (`sections()`'s headed
+/// groups, then the installed plugins'). The unheaded actions group has no place: it
+/// shows while no place is chosen.
+fn sidebar_sections() -> Vec<(&'static str, Vec<Entry>)> {
+    let headed = sections()
+        .into_iter()
+        .filter_map(|(header, entries)| header.map(|header| (header, entries)));
+    headed.chain(plugin_sections()).collect()
+}
+
+/// Which sidebar place `entry` sits under, if any.
+fn section_of(entry: Entry, table: &[(&'static str, Vec<Entry>)]) -> Option<usize> {
+    table.iter().position(|(_, entries)| entries.contains(&entry))
+}
+
+/// The rows for `place`: the whole list while none is chosen, else the place's section,
+/// in either ordering (A-Z has no header row to keep).
+fn rows_for_place(
+    rows: Vec<Row>,
+    place: Option<usize>,
+    table: &[(&'static str, Vec<Entry>)],
+) -> Vec<Row> {
+    let Some(place) = place else { return rows };
+    let headed = rows.iter().any(|r| matches!(r, Row::Section(_)));
+    let items: Vec<Row> = rows
+        .into_iter()
+        .filter(|r| matches!(r, Row::Item(e) if section_of(*e, table) == Some(place)))
+        .collect();
+    if !headed || items.is_empty() {
+        return items;
+    }
+    let Some((header, _)) = table.get(place) else {
+        return items;
+    };
+    let mut out = vec![Row::Section(header)];
+    out.extend(items);
+    out
+}
+
+/// The meta at a row's right end (`browser_view.rs::results_view`): a plug-in's
+/// "plug-in", a note effect's "MIDI effect"; a search hit's section instead, as a search
+/// result shows the folder it was found in.
+fn row_meta(
+    entry: Entry,
+    query: &str,
+    table: &[(&'static str, Vec<Entry>)],
+) -> Option<&'static str> {
+    if !query.trim().is_empty() {
+        return section_of(entry, table).map(|i| table[i].0);
+    }
+    match entry {
+        Entry::Plugin(_) => Some("plug-in"),
+        Entry::Module(id)
+            if params::module_spec(id).is_some_and(|s| s.role == Role::NoteEffect) =>
+        {
+            Some("MIDI effect")
+        }
+        _ => None,
+    }
+}
+
+/// The drag label beside the pointer while a row is carried (`browser.md` › Drag label):
+/// 12 pt text on `control.activeBackground`, a 1 px `accent` outline when it can land,
+/// `border.strong` when not. The caller paints it at the pointer while `file_drag` says
+/// a drag is under way.
+pub fn paint_drag_label(painter: &Painter, at: Pos2, name: &str, can_land: bool, cx: &UiCtx) {
+    let (c, m) = (&cx.theme.colors, cx.m);
+    let font = m.font_id(FontSize::Pt12);
+    let w =
+        painter.layout_no_wrap(name.to_owned(), font, c.text.to_color32()).size().x + 2.0 * BROWSER_PAD;
+    let rect = Rect::from_min_size(at, vec2(w, BROWSER_FILTER_H + 2.0));
+    painter.rect_filled(rect, 0.0, c.control_active.to_color32());
+    let outline = if can_land { c.accent } else { c.border_strong };
+    painter.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0, outline.to_color32()),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.left_center() + vec2(BROWSER_PAD, 0.0),
+        Align2::LEFT_CENTER,
+        name,
+        font,
+        c.text_on(c.control_active).to_color32(),
+    );
+}
+
+/// The Arrangement folds its track headers while the browser is open (mock 1.9): the
+/// browser takes the grid's room, so the headers collapse to 1.5 U. `main_screen` reads
+/// this when it lays the headers out — the wiring waits for the Arrangement audit, so
+/// this is the hook, not the hook-up.
+pub fn collapse_headers_while_open(browser_open: bool) -> bool {
+    browser_open
+}
+
+/// A folded header's width in points: 1.5 U at the Find X8's U (26.67 pt) = 40 pt.
+pub const HEADER_FOLDED_PT: f32 = 40.0;
+
+/// The sample map's sizes (`sample_map.rs`: `TOP_BAR` 24, `LEGEND` 20; points 2–6 px by
+/// zoom; the similar list 180 px wide). The map itself needs the file library's points,
+/// so the panel shows the list until that model exists — these are the face's numbers
+/// for when it does.
+pub const SAMPLE_MAP_TOP_BAR: f32 = 24.0;
+pub const SAMPLE_MAP_LEGEND: f32 = 20.0;
+pub const SAMPLE_MAP_POINT_MIN: f32 = 2.0;
+pub const SAMPLE_MAP_POINT_MAX: f32 = 6.0;
+pub const SAMPLE_MAP_SIMILAR_W: f32 = 180.0;
+
+/// The sample map's kind colours, from the user-agent sheet (`browser.md` › Sample map).
+pub const SAMPLE_KIND_COLORS: [(&str, u32); 17] = [
+    ("kick", 0xD06E5E),
+    ("snare", 0x73AAC0),
+    ("clap", 0x5EC0B0),
+    ("closedHat", 0xC6AC5E),
+    ("openHat", 0xD08F6E),
+    ("hat", 0xD8C47A),
+    ("rim", 0x8CA8E0),
+    ("tom", 0xB074A4),
+    ("crash", 0xE0A0C8),
+    ("ride", 0xC8B8E8),
+    ("cymbal", 0xA497CC),
+    ("percussion", 0x8FC06E),
+    ("bass", 0xA84F4F),
+    ("tonal", 0x6EB0D0),
+    ("vocal", 0xE8D0A0),
+    ("effect", 0x9CC49C),
+    ("other", 0x8A8680),
+];
+
+/// What the results show: the list, or the sample map (`browser_view.rs`'s
+/// `ResultsMode`). The map needs the library's points; until then it is an empty state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BrowserMode {
+    #[default]
+    List,
+    Map,
+}
+
+/// What the user did in the docked panel this frame. As [`BrowserAction`], plus the
+/// drag out of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserPanelAction {
+    /// Escape, with an empty search.
+    Close,
+    Pick(u16),
+    Plugin(&'static str),
+    Paste,
+    RackPreset,
+    Instrument,
+    /// A long press then a drag on an item row: the caller may drag it out
+    /// ([`crate::ui::file_drag`]).
+    Drag(Entry),
+}
+
+/// The docked browser panel: Suhina's browser beside the Arrangement, opened and closed
+/// by the caller (Ctrl+B in Suhina; the wiring waits for the Arrangement audit). Make
+/// one and keep it while it is open; [`Self::show`] draws it every frame. Unlike the
+/// overlay picker it is not modal: a click outside it does not close it.
+#[derive(Default)]
+pub struct BrowserPanel {
+    /// Open: the panel shows; closed: [`Self::show`] draws nothing.
+    pub open: bool,
+    /// The search field's text; the list's filter is the text trimmed.
+    search: String,
+    /// The field takes the keyboard as it draws next.
+    search_focus: bool,
+    /// The list's ordering.
+    pub sort: ModuleOrdering,
+    /// The last pick: the current row.
+    picked: Option<Entry>,
+    /// How far the list is scrolled up, in points.
+    scroll_y: f32,
+    /// How far the sidebar is scrolled up, in points.
+    sidebar_scroll_y: f32,
+    /// The sidebar place the list shows, if one is chosen.
+    place: Option<usize>,
+    /// The list or the sample map.
+    pub mode: BrowserMode,
+}
+
+impl BrowserPanel {
+    /// Opens or closes the panel.
+    pub fn toggle(&mut self) {
+        self.open = !self.open;
+    }
+
+    /// Shows the panel at the screen's left edge; call it every frame while it is open.
+    /// `takes`: what the channel takes, so whether `Instrument`, the SYNTH and the NOTE
+    /// EFFECT rows are listed. Escape clears the search, else closes the panel.
+    pub fn show(&mut self, ctx: &Context, cx: &UiCtx, takes: Takes) -> Option<BrowserPanelAction> {
+        if !self.open {
+            return None;
+        }
+        let id = Id::new("browser_panel");
+        let mut action = None;
+        // Escape clears the search first, else closes; Ctrl+F focuses the search field.
+        if crate::ui::close_pressed(ctx) {
+            if self.search.trim().is_empty() {
+                action = Some(BrowserPanelAction::Close);
+            } else {
+                self.search.clear();
+            }
+        }
+        if keymap::pressed(ctx, "startSearch") {
+            self.search_focus = true;
+        }
+        let screen = ctx.content_rect();
+        let width = docked_width(screen.width());
+        Area::new(id)
+            .order(Order::Foreground)
+            .fixed_pos(screen.min)
+            .constrain(false)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                let (c, m) = (&cx.theme.colors, cx.m);
+                let (text, secondary, hint, value) = (
+                    c.text.to_color32(),
+                    c.text_secondary.to_color32(),
+                    c.text_hint.to_color32(),
+                    c.text_value.to_color32(),
+                );
+                let font = m.font_id(FontSize::Pt12);
+                // The chips, measured at 12 pt: the sort, then List / Sample map on its
+                // own row.
+                let labels = ["A-Z", "Category", "List", "Sample map"];
+                let widths: Vec<f32> = labels
+                    .iter()
+                    .map(|label| text_width(ui, label, font) + 2.0 * BROWSER_FILTER_PAD)
+                    .collect();
+                let (chip_rows, chips_h) =
+                    chip_rows(&widths, width - 2.0 * BROWSER_PAD, Some(2));
+                let at = browser_layout(screen, width, chips_h);
+                let painter = ui.painter().clone();
+                // The whole panel, so it swallows the clicks that hit no control.
+                ui.allocate_exact_size(at.panel.size(), Sense::hover());
+                painter.rect_filled(at.panel, 0.0, c.module_fill.to_color32());
+
+                // The search: 26 px on `window.background`, an 11 px ring and handle in
+                // `text.hint`, the "Search" placeholder, the shortcut hint right.
+                painter.rect_filled(at.search, 0.0, c.background.to_color32());
+                let glass = pos2(
+                    at.search.left() + BROWSER_PAD + 5.0,
+                    at.search.center().y,
+                );
+                painter.circle_stroke(
+                    glass + vec2(-1.0, -1.0),
+                    3.5,
+                    Stroke::new(1.1, hint),
+                );
+                painter.line_segment(
+                    [glass + vec2(1.5, 1.5), glass + vec2(4.5, 4.5)],
+                    Stroke::new(1.1, hint),
+                );
+                let hint_w = text_width(ui, "Ctrl F", font);
+                painter.text(
+                    pos2(at.search.right() - BROWSER_PAD - hint_w, at.search.center().y),
+                    Align2::LEFT_CENTER,
+                    "Ctrl F",
+                    font,
+                    hint,
+                );
+                let field = Rect::from_min_max(
+                    pos2(
+                        at.search.left() + BROWSER_PAD + 14.0,
+                        at.search.top() + 4.0,
+                    ),
+                    pos2(
+                        at.search.right() - BROWSER_PAD - hint_w - 6.0,
+                        at.search.bottom() - 4.0,
+                    ),
+                );
+                let field_id = id.with("search");
+                let edit = TextEdit::singleline(&mut self.search)
+                    .id(field_id)
+                    .char_limit(NAME_LIMIT)
+                    .frame(false)
+                    .font(font)
+                    .text_color(text)
+                    .hint_text(RichText::new("Search").color(hint))
+                    .margin(vec2(0.0, 0.0))
+                    .desired_width(field.width())
+                    .min_size(field.size())
+                    .vertical_align(Align::Center);
+                let mut response = ui.put(field, edit);
+                crate::android_text::edit(&mut response, &mut self.search, NAME_LIMIT);
+                if std::mem::take(&mut self.search_focus) {
+                    response.request_focus();
+                }
+                let query = self.search.trim().to_owned();
+
+                // The chips, wrapping (mock 1.11's law): the list starts below the last
+                // chip row, so a label never meets a chip.
+                let mut cy = at.chips_top;
+                for (r, row) in chip_rows.iter().enumerate() {
+                    if r > 0 {
+                        cy += BROWSER_FILTER_H + BROWSER_FILTER_GAP;
+                    }
+                    let mut chip_x = at.panel.left() + BROWSER_PAD;
+                    for &i in row {
+                        let rect = Rect::from_min_size(
+                            pos2(chip_x, cy),
+                            vec2(widths[i], BROWSER_FILTER_H),
+                        );
+                        let chosen = match i {
+                            0 => self.sort == ModuleOrdering::AZ,
+                            1 => self.sort == ModuleOrdering::Category,
+                            2 => self.mode == BrowserMode::List,
+                            _ => self.mode == BrowserMode::Map,
+                        };
+                        let fill = if chosen {
+                            c.control_selected
+                        } else {
+                            c.control_fill
+                        };
+                        let ink = if chosen {
+                            c.text_on(c.control_selected)
+                        } else {
+                            c.text_secondary
+                        };
+                        painter.rect_filled(rect, 0.0, fill.to_color32());
+                        painter.text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            labels[i],
+                            font,
+                            ink.to_color32(),
+                        );
+                        let chip = ui.interact(rect, id.with(("chip", i)), Sense::click());
+                        if chip.clicked() {
+                            match i {
+                                0 => {
+                                    self.sort = ModuleOrdering::AZ;
+                                    self.scroll_y = 0.0;
+                                }
+                                1 => {
+                                    self.sort = ModuleOrdering::Category;
+                                    self.scroll_y = 0.0;
+                                }
+                                2 => self.mode = BrowserMode::List,
+                                _ => self.mode = BrowserMode::Map,
+                            }
+                        }
+                        chip_x = rect.right() + BROWSER_FILTER_GAP;
+                    }
+                }
+                painter.hline(
+                    at.panel.x_range(),
+                    at.body_top - 0.5,
+                    Stroke::new(1.0, c.border.to_color32()),
+                );
+
+                // The sidebar: the list's sections as places, under a "Library" title.
+                let table = sidebar_sections();
+                if ui.rect_contains_pointer(at.sidebar) {
+                    self.sidebar_scroll_y -= ui.input(|i| i.smooth_scroll_delta.y);
+                }
+                let mut sy = at.sidebar.top() - self.sidebar_scroll_y + BROWSER_SECTION_PAD;
+                let title = Rect::from_min_size(
+                    pos2(at.sidebar.left() + BROWSER_PAD, sy),
+                    vec2(at.sidebar.width() - BROWSER_PAD, 12.0),
+                );
+                painter.text(
+                    title.left_center(),
+                    Align2::LEFT_CENTER,
+                    "Library",
+                    font,
+                    hint,
+                );
+                sy += 15.0;
+                for (i, (label, _)) in table.iter().enumerate() {
+                    let rect = Rect::from_min_size(
+                        pos2(at.sidebar.left(), sy),
+                        vec2(at.sidebar.width(), BROWSER_ROW_H),
+                    );
+                    sy += BROWSER_ROW_H;
+                    if rect.bottom() <= at.sidebar.top() || rect.top() >= at.sidebar.bottom()
+                    {
+                        continue;
+                    }
+                    let chosen = self.place == Some(i);
+                    let shown = rect.intersect(at.sidebar);
+                    let place = ui.interact(shown, id.with(("place", i)), Sense::click());
+                    if chosen {
+                        painter.rect_filled(shown, 0.0, c.control_active.to_color32());
+                    } else if place.hovered() {
+                        painter.rect_filled(shown, 0.0, c.panel_hover.to_color32());
+                    }
+                    let ink = if chosen { text } else { secondary };
+                    let label_rect = Rect::from_min_max(
+                        rect.min + vec2(BROWSER_PAD + 2.0, 0.0),
+                        rect.max - vec2(BROWSER_PAD, 0.0),
+                    );
+                    truncated(&painter, label_rect, Align2::LEFT_CENTER, label, font, ink, 0);
+                    if place.clicked() {
+                        // A second tap on the chosen place lets go of it again.
+                        self.place = if chosen { None } else { Some(i) };
+                        self.scroll_y = 0.0;
+                    }
+                }
+                let sidebar_content =
+                    (sy - at.sidebar.top() + self.sidebar_scroll_y).max(0.0);
+                self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(
+                    0.0,
+                    (sidebar_content - at.sidebar.height()).max(0.0),
+                );
+                painter.vline(
+                    at.sidebar.right() + 0.5,
+                    at.sidebar.y_range(),
+                    Stroke::new(1.0, c.border.to_color32()),
+                );
+
+                // The results.
+                let all_rows = rows(&query, self.sort, takes);
+                let rows = match self.mode {
+                    BrowserMode::List => {
+                        rows_for_place(all_rows, self.place, &table)
+                    }
+                    // The map needs the library's points: an empty state, not a fake map.
+                    BrowserMode::Map => Vec::new(),
+                };
+                let content_h = rows.len() as f32 * BROWSER_ROW_H;
+                let list = at.results;
+                // Drags and the wheel scroll; rows sense clicks only, so a drag that
+                // starts on one still scrolls.
+                let drag = ui.interact(list, id.with("list"), Sense::drag());
+                let mut moved = drag.drag_delta().y;
+                if crate::ui::file_drag::dragging(ctx) {
+                    moved = 0.0;
+                } else if drag.contains_pointer() {
+                    moved += ui.input(|i| i.smooth_scroll_delta.y);
+                }
+                self.scroll_y =
+                    (self.scroll_y - moved).clamp(0.0, (content_h - list.height()).max(0.0));
+                let scroll = self.scroll_y;
+                if self.mode == BrowserMode::Map {
+                    let empty = list
+                        .shrink2(vec2(BROWSER_PAD, 0.0))
+                        .with_min_y(list.top() + 8.0);
+                    painter.text(
+                        empty.left_top(),
+                        Align2::LEFT_TOP,
+                        "No samples to map yet",
+                        font,
+                        hint,
+                    );
+                } else {
+                    let painter = ui.painter_at(list);
+                    for (i, row) in rows.iter().enumerate() {
+                        let top = list.top() - scroll + i as f32 * BROWSER_ROW_H;
+                        let rect = Rect::from_x_y_ranges(
+                            list.x_range(),
+                            top..=top + BROWSER_ROW_H,
+                        );
+                        if top >= list.bottom() || top + BROWSER_ROW_H <= list.top() {
+                            continue;
+                        }
+                        match row {
+                            Row::Section(label) => {
+                                painter.rect_filled(
+                                    rect,
+                                    0.0,
+                                    text.gamma_multiply(SECTION_ALPHA),
+                                );
+                                let label_rect =
+                                    rect.with_min_x(rect.left() + 4.0);
+                                truncated(
+                                    &painter,
+                                    label_rect,
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    font,
+                                    text,
+                                    0,
+                                );
+                            }
+                            Row::Item(entry) => {
+                                let entry = *entry;
+                                let picked = self.picked == Some(entry);
+                                let shown = rect.intersect(list);
+                                let response =
+                                    ui.interact(shown, id.with(("row", i)), Sense::click());
+                                if picked {
+                                    painter.rect_filled(
+                                        shown,
+                                        0.0,
+                                        c.control_active.to_color32(),
+                                    );
+                                } else if response.hovered() {
+                                    painter.rect_filled(
+                                        shown,
+                                        0.0,
+                                        c.panel_hover.to_color32(),
+                                    );
+                                }
+                                // The lead, the type icon, the name and the meta right.
+                                let icon_rect = Rect::from_min_size(
+                                    pos2(
+                                        rect.left() + 4.0 + BROWSER_LEAD_W + 2.0,
+                                        rect.top() + 2.5,
+                                    ),
+                                    Vec2::splat(BROWSER_ICON),
+                                );
+                                let kind = icon_kind_of(entry);
+                                let icon_ink = icon_color(kind)
+                                    .map_or(secondary, |col| col.to_color32());
+                                paint_browser_icon(&painter, icon_rect, kind, icon_ink);
+                                let meta = row_meta(entry, &query, &table);
+                                let meta_w = meta.map_or(0.0, |meta| {
+                                    text_width(ui, meta, font)
+                                        .min(list.width() * 0.4)
+                                        + BROWSER_PAD
+                                });
+                                let name_rect = Rect::from_min_max(
+                                    pos2(icon_rect.right() + BROWSER_ICON_GAP, rect.top()),
+                                    pos2(
+                                        rect.right() - meta_w - BROWSER_PAD,
+                                        rect.bottom(),
+                                    ),
+                                );
+                                let ink = if picked { text } else { value };
+                                truncated(
+                                    &painter,
+                                    name_rect,
+                                    Align2::LEFT_CENTER,
+                                    entry.name(),
+                                    font,
+                                    ink,
+                                    0,
+                                );
+                                if let Some(meta) = meta {
+                                    let meta_rect = Rect::from_min_max(
+                                        pos2(rect.right() - meta_w, rect.top()),
+                                        pos2(
+                                            rect.right() - BROWSER_PAD,
+                                            rect.bottom(),
+                                        ),
+                                    );
+                                    painter.text(
+                                        meta_rect.right_center(),
+                                        Align2::RIGHT_CENTER,
+                                        meta,
+                                        font,
+                                        hint,
+                                    );
+                                }
+                                if response.clicked() {
+                                    let picked_action = match entry.action() {
+                                        BrowserAction::Pick(id) => {
+                                            BrowserPanelAction::Pick(id)
+                                        }
+                                        BrowserAction::Plugin(uid) => {
+                                            BrowserPanelAction::Plugin(uid)
+                                        }
+                                        BrowserAction::Paste => BrowserPanelAction::Paste,
+                                        BrowserAction::RackPreset => {
+                                            BrowserPanelAction::RackPreset
+                                        }
+                                        BrowserAction::Instrument => {
+                                            BrowserPanelAction::Instrument
+                                        }
+                                        BrowserAction::Close => BrowserPanelAction::Close,
+                                    };
+                                    if matches!(
+                                        picked_action,
+                                        BrowserPanelAction::Pick(_)
+                                            | BrowserPanelAction::Plugin(_)
+                                    ) {
+                                        self.picked = Some(entry);
+                                    }
+                                    action = Some(picked_action);
+                                }
+                                if !crate::ui::file_drag::dragging(ctx)
+                                    && crate::ui::file_drag::row_dragged(ui, &response, m)
+                                {
+                                    action = Some(BrowserPanelAction::Drag(entry));
+                                }
+                            }
+                        }
+                    }
+                }
+                // Over the rows: a finger on the thumb drags it (#111).
+                scroller::list_scrollbar(
+                    ui,
+                    id.with("scrollbar"),
+                    list,
+                    m.u(1.0),
+                    content_h,
+                    &mut self.scroll_y,
+                    text,
+                );
+
+                // The preview strip: `window.background`, a 1 px `border` on top. A
+                // module has no audio to preview, so the play glyph is dimmed and inert,
+                // and the strip shows the pick's name and kind; the waveform paints here
+                // once a sample is picked (the `picker_preview` pattern), which needs
+                // the file library.
+                painter.rect_filled(at.preview, 0.0, c.background.to_color32());
+                painter.hline(
+                    at.preview.x_range(),
+                    at.preview.top() + 0.5,
+                    Stroke::new(1.0, c.border.to_color32()),
+                );
+                let play = Rect::from_min_size(
+                    at.preview.min + vec2(BROWSER_PAD, 4.0),
+                    Vec2::splat(BROWSER_PLAY),
+                );
+                painter.rect_filled(play, 0.0, c.control_fill.to_color32());
+                draw_icon(&painter, play, IconId::Play, hint, 0.5, m);
+                let name_rect = Rect::from_min_max(
+                    pos2(play.right() + BROWSER_PAD, at.preview.top() + 4.0),
+                    pos2(
+                        at.preview.right() - BROWSER_PAD,
+                        at.preview.top() + 4.0 + BROWSER_PLAY,
+                    ),
+                );
+                match self.picked {
+                    None => {
+                        painter.text(
+                            name_rect.left_center(),
+                            Align2::LEFT_CENTER,
+                            "Select a sample or MIDI file to preview",
+                            font,
+                            hint,
+                        );
+                    }
+                    Some(entry) => {
+                        let kind = match entry {
+                            Entry::Synth(_) | Entry::Instrument => Some("Instrument"),
+                            Entry::Module(id)
+                                if params::module_spec(id)
+                                    .is_some_and(|s| s.role == Role::NoteEffect) =>
+                            {
+                                Some("Note effect")
+                            }
+                            Entry::Module(_) => Some("Effect"),
+                            Entry::Plugin(_) => Some("plug-in"),
+                            Entry::Paste | Entry::RackPreset => None,
+                        };
+                        let facts_w = kind.map_or(0.0, |kind| {
+                            text_width(ui, kind, font) + BROWSER_PAD
+                        });
+                        let name = Rect::from_min_max(
+                            name_rect.min,
+                            pos2(name_rect.right() - facts_w, name_rect.bottom()),
+                        );
+                        truncated(
+                            &painter,
+                            name,
+                            Align2::LEFT_CENTER,
+                            entry.name(),
+                            font,
+                            text,
+                            0,
+                        );
+                        if let Some(kind) = kind {
+                            painter.text(
+                                name_rect.right_center(),
+                                Align2::RIGHT_CENTER,
+                                kind,
+                                font,
+                                secondary,
+                            );
+                        }
+                    }
+                }
+
+                // The footer: `panel.background`, a 1 px `border` on top, the count
+                // right. The tag dots need tags, which need the library.
+                painter.rect_filled(at.footer, 0.0, c.module_fill.to_color32());
+                painter.hline(
+                    at.footer.x_range(),
+                    at.footer.top() + 0.5,
+                    Stroke::new(1.0, c.border.to_color32()),
+                );
+                let count = rows(&query, self.sort, takes)
+                    .iter()
+                    .filter(|r| matches!(r, Row::Item(_)))
+                    .count();
+                painter.text(
+                    at.footer.right_center() - vec2(BROWSER_PAD, 0.0),
+                    Align2::RIGHT_CENTER,
+                    format!("{count} items"),
+                    font,
+                    hint,
+                );
+            });
+        action
     }
 }
 

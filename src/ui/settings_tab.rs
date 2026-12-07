@@ -3,11 +3,12 @@
 //! The row pitch is 2 U, a control row 1.5 U (centred in its pitch), and the content column is the page's left + 2 U,
 //! wide W - 4 U, or 0.5 U in from each side on a page under 20 U wide (the page is the menu panel: the tab hands this
 //! its panel-wide page). The list scrolls by the pixel, with a thin `text` scrollbar (t wide, α 0.5) 0.25 U from the
-//! page's right edge while it can scroll. Section headers are FontSize 4; each one after the first has a divider (1 px
-//! `text` α 0.18) centred in the top 0.5 U of its row.
-//! Every toggle is the label-right pill in a rect that starts 0.5 U left of the column and ends at its right edge: the
-//! rect is a `menuFill` bar (x 1.15 while pressed), the pill is centred 0.75 U in from its left, and the label runs
-//! from 1.7 U to 0.2 U short of the right edge, 10 pt, always in `text`, drawn plain (it overflows when long). The
+//! page's right edge while it can scroll. Section headers are Suhina's section title at the uniform 12 pt: the name
+//! in `text_hint`, each one after the first with a divider (1 px `border`) centred in the top 0.5 U of its row.
+//! Every toggle is the label-right switch in a rect that starts 0.5 U left of the column and ends at its right edge: the
+//! rect is a `menuFill` bar (x 1.15 while pressed), the switch a flat pill, 18 t × 10 t (Suhina's switch is 34 × 15 pt),
+//! centred 0.75 U in from its left, its dot 4 t right when on and left when off, and the label runs
+//! from 1.7 U to 0.2 U short of the right edge, 12 pt, always in `text`, drawn plain (it overflows when long). The
 //! whole rect is the control, so a tap on the label flips the toggle too. The latency compensation toggle is 2.5 U shorter, and
 //! `Calibrate`, 2.5 U wide, takes the right end of its row. The bar is the colour of the menu body (`menuFill`), so it
 //! is invisible at rest and shows only while pressed; the pill's on-dot is `text` (the root context colour, nothing in
@@ -94,9 +95,9 @@ const ROW_H: f32 = 1.5;
 const COLUMN_INSET: f32 = 2.0;
 const WIDE_PAGE: f32 = 20.0;
 const NARROW_INSET: f32 = 0.5;
-/// A header's divider: centred in this strip at the top of its row, `text` at this alpha.
+/// A header's divider: centred in this strip at the top of its row, 1 px `border` (Suhina's section title sits
+/// over a 1 px `border` hairline).
 const DIVIDER_STRIP: f32 = 0.5;
-const DIVIDER_ALPHA: f32 = 0.18;
 /// The scrollbar's distance from the page's right edge, and its `text` alpha.
 const SCROLLBAR_RIGHT: f32 = 0.25;
 const SCROLLBAR_ALPHA: f32 = 0.5;
@@ -758,6 +759,7 @@ impl SettingsTab {
         let light_button_as = |ui: &mut Ui, id: Id, rect: Rect, label: &str, enabled: bool| {
             let b = Button {
                 disabled: !enabled,
+                font: FontSize::Pt12,
                 ..Button::new(id, rect, label, false, colors)
             };
             button(ui, cx, &b, true).clicked()
@@ -773,7 +775,7 @@ impl SettingsTab {
                     let y = m.floor_px(r.top() + m.u(DIVIDER_STRIP / 2.0));
                     let line = Rect::from_x_y_ranges(r.x_range(), y..=y + 1.0 / m.ppp());
                     ui.painter()
-                        .rect_filled(line, 0.0, text.gamma_multiply(DIVIDER_ALPHA));
+                        .rect_filled(line, 0.0, colors.border.to_color32());
                 }
                 let response = ui.interact(r, id, Sense::click());
                 if response.clicked() {
@@ -789,8 +791,19 @@ impl SettingsTab {
                     IconId::ChevronDown
                 };
                 let icon_rect = r.with_min_x(r.right() - m.u(1.0));
-                draw_icon(ui.painter(), icon_rect, icon, text, 0.65, m);
-                label(ui, r, FontSize::Pt18)
+                let hint = colors.text_hint.to_color32();
+                draw_icon(ui.painter(), icon_rect, icon, hint, 0.65, m);
+                // Suhina's section title: its name in `text.hint` over a 1 px `border` hairline, at the uniform
+                // 12 pt (the spec's 10 px, raised by the uniform-text rule).
+                shrink(
+                    ui.painter(),
+                    m,
+                    r,
+                    Align2::LEFT_CENTER,
+                    row.label,
+                    FontSize::Pt12.points() as u8,
+                    hint,
+                );
             }
             Kind::Toggle(_) | Kind::FixedToggle(_) | Kind::Latency => {
                 // The rect starts 0.5 U left of the column and ends at its right edge; the latency one is 2.5 U
@@ -804,7 +817,10 @@ impl SettingsTab {
                 );
                 if latency && s.latency_compensation {
                     let at = right(CALIBRATE_W, BUTTON_H);
-                    let b = Button::new(id.with("calibrate"), at, "Calibrate", false, colors);
+                    let b = Button {
+                        font: FontSize::Pt12,
+                        ..Button::new(id.with("calibrate"), at, "Calibrate", false, colors)
+                    };
                     // On phones too (Honeydew change, #129): it asks for the microphone as REC does.
                     self.calibrate |= button(ui, cx, &b, true).clicked();
                 }
@@ -819,12 +835,15 @@ impl SettingsTab {
                 let c = Control {
                     disabled: row.kind.disabled(),
                     menu: ParamMenu::Unbound,
-                    label_font: FontSize::Pt10,
+                    label_font: FontSize::Pt12,
                     ..Control::new(id, rect, row.label, text, 0.0)
                 };
                 let mut v = if on { 1.0 } else { 0.0 };
+                // Suhina's switch (34 × 15 pt): the flat pill, 18 t × 10 t, the dot 4 t right when on, left when
+                // off; the label right of it, as the pill's label-right layout already puts it.
                 let pill = Pill {
                     label_right: true,
+                    flat: true,
                     ..Pill::default()
                 };
                 // The `menuFill` bar under the pill and the label, lighter while pressed: put in its place once the
@@ -853,7 +872,7 @@ impl SettingsTab {
                 }
             }
             Kind::Dropdown(choice) => {
-                label(ui, before(button_rect), FontSize::Pt10);
+                label(ui, before(button_rect), FontSize::Pt12);
                 // A theme of the user's, or the theme creator's work, is no item of the built-ins: its own name, of
                 // any length, shrunk as a device name is (#124).
                 let tapped = match choice {
@@ -884,7 +903,7 @@ impl SettingsTab {
                 }
             }
             Kind::MidiDropdown | Kind::AudioInput => {
-                label(ui, before(button_rect), FontSize::Pt10);
+                label(ui, before(button_rect), FontSize::Pt12);
                 let name = match row.kind {
                     Kind::MidiDropdown => &s.midi_device,
                     _ if s.audio_input.is_empty() => DEFAULT_INPUT,
@@ -899,26 +918,26 @@ impl SettingsTab {
                 }
             }
             Kind::FixedDropdown(value) => {
-                label(ui, before(button_rect), FontSize::Pt10);
+                label(ui, before(button_rect), FontSize::Pt12);
                 light_button(ui, button_rect, value, false);
             }
             Kind::Scan => {
                 ui.interact(r, id, Sense::hover());
                 let (icon, rest) = r.split_left_right_at_x(r.left() + m.u(SCAN_ICON_W));
                 draw_icon(ui.painter(), icon, IconId::WirelessMidi, text, SCAN_ICON, m);
-                label(ui, rest, FontSize::Pt10);
+                label(ui, rest, FontSize::Pt12);
             }
             Kind::Level => {
                 let (line, body) = r.split_top_bottom_at_y(r.top() + m.u(LEVEL_LABEL_H));
                 let (room, percent_room) =
                     line.split_left_right_at_x(line.right() - m.u(PERCENT_W));
-                label(ui, room, FontSize::Pt10);
+                label(ui, room, FontSize::Pt12);
                 let percent = format!("{}%", (s.metronome_level * 100.0).round());
                 plain(
                     ui,
                     percent_room,
                     &percent,
-                    FontSize::Pt10,
+                    FontSize::Pt12,
                     Align2::RIGHT_CENTER,
                 );
                 let c = level_control(id, body, text);
@@ -928,7 +947,7 @@ impl SettingsTab {
                 let (line, body) = r.split_top_bottom_at_y(r.top() + m.u(LEVEL_LABEL_H));
                 let (room, value_room) =
                     line.split_left_right_at_x(line.right() - m.u(PERCENT_W + 2.5));
-                label(ui, room, FontSize::Pt10);
+                label(ui, room, FontSize::Pt12);
                 let (lo, hi) = (*INPUT_GAIN_DB.start(), *INPUT_GAIN_DB.end());
                 let fraction = |db: f32| (db - lo) / (hi - lo);
                 let c = Control {
@@ -959,7 +978,7 @@ impl SettingsTab {
                     ui,
                     value_room,
                     &display,
-                    FontSize::Pt10,
+                    FontSize::Pt12,
                     Align2::RIGHT_CENTER,
                 );
                 crate::ui::tooltip::tip(
@@ -973,7 +992,7 @@ impl SettingsTab {
                 let (line, body) = r.split_top_bottom_at_y(r.top() + m.u(LEVEL_LABEL_H));
                 let (room, value_room) =
                     line.split_left_right_at_x(line.right() - m.u(PERCENT_W + 2.5));
-                label(ui, room, FontSize::Pt10);
+                label(ui, room, FontSize::Pt12);
                 let max = (BUFFER_SIZES.len() - 1) as f32;
                 let stored = f32::from(s.low_latency.min((BUFFER_SIZES.len() - 1) as u8)) / max;
                 let mut value = self.buffer_size.unwrap_or(stored);
@@ -998,7 +1017,7 @@ impl SettingsTab {
                     ui,
                     value_room,
                     &display,
-                    FontSize::Pt10,
+                    FontSize::Pt12,
                     Align2::RIGHT_CENTER,
                 );
                 crate::ui::tooltip::tip(
@@ -1009,7 +1028,7 @@ impl SettingsTab {
                 );
             }
             Kind::McpPort => {
-                label(ui, before(button_rect), FontSize::Pt10);
+                label(ui, before(button_rect), FontSize::Pt12);
                 let port = Rect::from_min_size(
                     button_rect.right_center() - vec2(m.u(5.0), m.u(BUTTON_H / 2.0)),
                     vec2(m.u(5.0), m.u(BUTTON_H)),
@@ -1020,7 +1039,7 @@ impl SettingsTab {
                 });
             }
             Kind::McpToken => {
-                label(ui, before(button_rect), FontSize::Pt10);
+                label(ui, before(button_rect), FontSize::Pt12);
                 let generate = Rect::from_min_size(
                     button_rect.right_center() - vec2(m.u(3.0), m.u(BUTTON_H / 2.0)),
                     vec2(m.u(3.0), m.u(BUTTON_H)),
@@ -1048,12 +1067,12 @@ impl SettingsTab {
                 );
             }
             Kind::McpStatus => {
-                label(ui, before(button_rect), FontSize::Pt10);
+                label(ui, before(button_rect), FontSize::Pt12);
                 plain(
                     ui,
                     button_rect,
                     self.mcp_status,
-                    FontSize::Pt10,
+                    FontSize::Pt12,
                     Align2::RIGHT_CENTER,
                 );
             }
@@ -1079,20 +1098,20 @@ impl SettingsTab {
                 }
                 let (room, percent_room) =
                     line.split_left_right_at_x(line.right() - m.u(PERCENT_W));
-                label(ui, room, FontSize::Pt10);
+                label(ui, room, FontSize::Pt12);
                 let percent = format!("{:.0} %", lo + v.clamp(0.0, 1.0) * (hi - lo));
                 plain(
                     ui,
                     percent_room,
                     &percent,
-                    FontSize::Pt10,
+                    FontSize::Pt12,
                     Align2::RIGHT_CENTER,
                 );
             }
             Kind::ScaleLimit => {
                 let limit = m.scale_limited_to().unwrap_or(s.ui_scale);
                 let note = format!("Scale is currently limited to {limit}%");
-                let (pt, accent) = (FontSize::Pt10.points() as u8, colors.accent.to_color32());
+                let (pt, accent) = (FontSize::Pt12.points() as u8, colors.accent.to_color32());
                 shrink(ui.painter(), m, r, Align2::LEFT_CENTER, &note, pt, accent);
             }
             Kind::DisabledButton
@@ -1112,15 +1131,15 @@ impl SettingsTab {
                 }
             }
             Kind::SignIn => {
-                label(ui, before(button_rect), FontSize::Pt10);
+                label(ui, before(button_rect), FontSize::Pt12);
                 light_button(ui, button_rect, "Sign In", false);
             }
             Kind::ThemeCreator => {
-                label(ui, before(button_rect), FontSize::Pt10);
+                label(ui, before(button_rect), FontSize::Pt12);
                 self.creator |= light_button(ui, button_rect, "Edit", true);
             }
             Kind::SoundLibrary => {
-                label(ui, before(button_rect), FontSize::Pt10);
+                label(ui, before(button_rect), FontSize::Pt12);
                 let button = match self.sound_library == Some(true) {
                     true => "Remove",
                     false => "Download",
@@ -1132,7 +1151,7 @@ impl SettingsTab {
                     0 => "The standard folders, and yabridge's".to_owned(),
                     _ => format!("Also: {}", s.plugin_folders.join("; ")),
                 };
-                let (room, size) = (before(button_rect), FontSize::Pt10.points() as u8);
+                let (room, size) = (before(button_rect), FontSize::Pt12.points() as u8);
                 shrink(
                     ui.painter(),
                     m,
@@ -1157,7 +1176,7 @@ impl SettingsTab {
                         _ => format!("{found} plugins found, {failed} files did not load"),
                     }
                 };
-                let (room, size) = (before(button_rect), FontSize::Pt10.points() as u8);
+                let (room, size) = (before(button_rect), FontSize::Pt12.points() as u8);
                 shrink(
                     ui.painter(),
                     m,
@@ -1185,7 +1204,7 @@ impl SettingsTab {
                     (true, true) => "Folders anywhere on the phone".to_owned(),
                     (true, false) => names.join(", "),
                 };
-                let (room, size) = (before(button_rect), FontSize::Pt10.points() as u8);
+                let (room, size) = (before(button_rect), FontSize::Pt12.points() as u8);
                 shrink(
                     ui.painter(),
                     m,
@@ -1226,7 +1245,7 @@ impl SettingsTab {
                     _ => (content, OPEN_FOLDER, README_FILE),
                 };
                 let path = folder.map_or_else(String::new, |p| p.display().to_string());
-                let (room, size) = (before(button_rect), FontSize::Pt10.points() as u8);
+                let (room, size) = (before(button_rect), FontSize::Pt12.points() as u8);
                 shrink(
                     ui.painter(),
                     m,
@@ -1275,6 +1294,8 @@ impl SettingsTab {
         if matches!(menu, Menu::Midi | Menu::AudioInput) {
             // A device name of any length: one too wide for the screen keeps its head and tail (the pick goes by
             // index, so it stores the whole name). The room leaves the item's side padding (1 U).
+            // The measure stays 10 pt: the shared popup draws its items at 10 pt (its own file), so the truncation
+            // is measured in the size it is drawn in.
             let (font, room) = (
                 cx.m.font_id(FontSize::Pt10),
                 ctx.content_rect().width() - cx.m.u(1.0),
@@ -1433,7 +1454,7 @@ fn shrunk_button(ui: &mut Ui, cx: &UiCtx, id: Id, rect: Rect, name: &str) -> Res
     let response = button(ui, cx, &Button::new(id, rect, "", false, colors), true);
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
     let room = rect.shrink2(vec2(m.u(BUTTON_PAD), 0.0));
-    let (ink, pt) = (colors.menu_fill.to_color32(), FontSize::Pt10.points() as u8);
+    let (ink, pt) = (colors.menu_fill.to_color32(), FontSize::Pt12.points() as u8);
     shrink(ui.painter(), m, room, Align2::CENTER_CENTER, name, pt, ink);
     response
 }
@@ -1996,7 +2017,7 @@ mod tests {
             shown.starts_with("Scan") && shown.contains("...") && shown.ends_with("vices"),
             "{shown}"
         );
-        // 6 pt: smaller than the 10 pt line of a label that fits.
+        // 6 pt: smaller than the 12 pt line of a label that fits.
         let fits = rig.rect_of(row_id(index("Set middle C to C4")));
         let (whole, text) = rig.label_rect(fits.y_range().into());
         assert_eq!(text, "Set middle C to C4");
@@ -2025,7 +2046,7 @@ mod tests {
                     })
                     .1
             };
-            let ten = height("Multi core processing");
+            let twelve = height("Multi core processing");
             for r in ROWS.iter().filter(|r| {
                 !matches!(
                     r.kind,
@@ -2039,19 +2060,12 @@ mod tests {
             }) {
                 assert_eq!(
                     height(r.label),
-                    ten,
-                    "ppp {ppp}: `{}` not at 10 pt",
+                    twelve,
+                    "ppp {ppp}: `{}` not at 12 pt",
                     r.label
                 );
             }
-            // The headers are 18 pt (FontSize 4): the height an 18 pt galley has in this context.
-            let m = Metrics::from_pixels_per_point(ppp, scale);
-            let eighteen = rig.ctx.fonts_mut(|f| {
-                f.layout_no_wrap("Hg".into(), m.font_id(FontSize::Pt18), Color32::WHITE)
-                    .size()
-                    .y
-            });
-            assert!(eighteen > ten, "ppp {ppp}: 18 pt {eighteen} vs 10 pt {ten}");
+            // The headers are 12 pt too (Suhina's section title, at the uniform text size).
             // `User folder:` and `Original content:` (BYO) are the last sections, which show only with a content
             // folder; their rows have their own test (`texts.contains("Original content:")`).
             let last = ["User folder:", "Original content:"];
@@ -2061,8 +2075,8 @@ mod tests {
             {
                 assert_eq!(
                     height(r.label),
-                    eighteen,
-                    "ppp {ppp}: `{}` not at 18 pt",
+                    twelve,
+                    "ppp {ppp}: `{}` not at 12 pt",
                     r.label
                 );
             }
@@ -2079,20 +2093,20 @@ mod tests {
         })
     }
 
-    /// The height of the galley painted for `text` in the last frame, and that of "Hg" at 10 pt in this context.
+    /// The height of the galley painted for `text` in the last frame, and that of "Hg" at 12 pt in this context.
     fn heights(rig: &Rig, m: &Metrics, text: &str) -> (f32, f32) {
         let painted = rig.shapes.iter().find_map(|s| match &s.shape {
             egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.size().y),
             _ => None,
         });
-        let ten = rig.ctx.fonts_mut(|f| {
-            f.layout_no_wrap("Hg".into(), m.font_id(FontSize::Pt10), Color32::WHITE)
+        let twelve = rig.ctx.fonts_mut(|f| {
+            f.layout_no_wrap("Hg".into(), m.font_id(FontSize::Pt12), Color32::WHITE)
                 .size()
                 .y
         });
         (
             painted.unwrap_or_else(|| panic!("`{text}` not painted")),
-            ten,
+            twelve,
         )
     }
 
@@ -2161,9 +2175,9 @@ mod tests {
 
     #[test]
     fn a_toggle_is_a_menu_fill_bar_half_a_u_left_of_the_column_with_the_pill_and_the_label_in_it() {
-        // Each toggle rect starts 0.5 U left of the column and ends at the column's right edge; the pill is centred at
-        // x + 0.75 U (page left + 2.25 U); the label runs from x + 1.7 U to the right edge − 0.2 U, FontSize 2,
-        // left-aligned, vertically centred, in `text`. The latency toggle is 2.5 U shorter.
+        // Each toggle rect starts 0.5 U left of the column and ends at the column's right edge; the switch (flat
+        // pill) is centred at x + 0.75 U (page left + 2.25 U); the label runs from x + 1.7 U to the right edge − 0.2 U,
+        // 12 pt, left-aligned, vertically centred, in `text`. The latency toggle is 2.5 U shorter.
         let colors = theme_by_id(0).colors;
         let (menu_fill, text, control_fill) = (
             colors.menu_fill.to_color32(),
@@ -2212,10 +2226,10 @@ mod tests {
                     fills.contains(&(control, dim(menu_fill))),
                     "{at}: no bar {control:?}"
                 );
-                // The pill: 10 t by 18 t, centred at the page's left + 2.25 U.
+                // The switch: 18 t by 10 t, centred at the page's left + 2.25 U.
                 let pill = Rect::from_center_size(
                     pos2(rig.left + 2.25 * u, control.center().y),
-                    vec2(10.0 * t, 18.0 * t),
+                    vec2(18.0 * t, 10.0 * t),
                 );
                 let near = |a: &Rect| {
                     (a.min - pill.min).abs().max_elem() < 0.01
@@ -2227,7 +2241,7 @@ mod tests {
                         .any(|(a, c)| *c == dim(control_fill) && near(a)),
                     "{at}: no pill {pill:?}"
                 );
-                // The label: from x + 1.7 U (within 0.1 U), whole, 10 pt, in `text`, ending 0.2 U short of the right.
+                // The label: from x + 1.7 U (within 0.1 U), whole, 12 pt, in `text`, ending 0.2 U short of the right.
                 let (label, shown) = rig.label_rect(control.y_range().into());
                 assert_eq!(shown, r.label, "{at}");
                 let start = control.left() + 1.7 * u;
@@ -2236,15 +2250,23 @@ mod tests {
                     "{at}: label at {} for {start}",
                     label.left()
                 );
-                // (The latency label is the one that overflows with the test font, which is wider than the app's.)
-                if !matches!(r.kind, Kind::Latency) {
+                // At 12 pt these labels run past the bar with the test font, which is wider than the app's, and
+                // are drawn plain like the latency label was at 10 pt: no ellipsis (that needs the shared toggle
+                // widget to truncate, see the report).
+                let overflows = matches!(r.kind, Kind::Latency)
+                    || matches!(
+                        r.label,
+                        "Show key names on keyboard and piano roll"
+                            | "Enable sharing files with nearby devices"
+                    );
+                if !overflows {
                     assert!(
                         label.right() <= control.right() - 0.2 * u,
                         "{at}: {label:?}"
                     );
                 }
-                let (height, ten) = heights(&rig, &m, r.label);
-                assert!((height - ten).abs() < 0.01, "{at}: {height} vs 10 pt {ten}");
+                let (height, twelve) = heights(&rig, &m, r.label);
+                assert!((height - twelve).abs() < 0.01, "{at}: {height} vs 12 pt {twelve}");
                 let ink = rig.shapes.iter().find_map(|s| match &s.shape {
                     egui::Shape::Text(g) if g.galley.text() == r.label => {
                         Some(g.galley.job.sections[0].format.color)
@@ -2259,7 +2281,7 @@ mod tests {
     #[test]
     fn on_a_narrow_page_a_toggle_label_overflows_plain_with_its_pill_gap_kept() {
         // The label is "drawn plain (no ellipsis; long text overflows)": not shrunk, and still 1.7 U from the rect's
-        // left, 0.95 U - 5 t (the pill's right half) from the pill.
+        // left, 0.95 U - 9 t (the switch's right half) from the switch.
         for (ppp, scale) in [(1.0, SCALE_200), (2.0, SCALE_200)] {
             let rig = Rig::at(ppp, scale, NARROW_U);
             let m = Metrics::from_pixels_per_point(ppp, scale);
@@ -2270,14 +2292,14 @@ mod tests {
                 let control = rig.rect_of(row_id(index(r.label)));
                 let (label, shown) = rig.label_rect(control.y_range().into());
                 assert_eq!(shown, r.label, "{at}: whole, no ellipsis");
-                let (height, ten) = heights(&rig, &m, r.label);
+                let (height, twelve) = heights(&rig, &m, r.label);
                 assert!(
-                    (height - ten).abs() < 0.01,
-                    "{at}: not shrunk ({height} vs {ten})"
+                    (height - twelve).abs() < 0.01,
+                    "{at}: not shrunk ({height} vs {twelve})"
                 );
-                let pill_right = control.left() + 0.75 * u + 5.0 * t;
+                let pill_right = control.left() + 0.75 * u + 9.0 * t;
                 assert!(
-                    (label.left() - pill_right - (0.95 * u - 5.0 * t)).abs() <= 0.1 * u,
+                    (label.left() - pill_right - (0.95 * u - 9.0 * t)).abs() <= 0.1 * u,
                     "{at}: gap {}",
                     label.left() - pill_right
                 );
@@ -2335,7 +2357,8 @@ mod tests {
 
     #[test]
     fn the_pill_dots_are_text_when_on_and_menu_fill_when_off_4_t_from_the_middle() {
-        // The on-dot is `text`, the off-dot `menuFill`; radius 2 t, 4 t above (on) or below (off) the pill's centre.
+        // The on-dot is `text`, the off-dot `menuFill`; radius 2 t, 4 t right (on) or left (off) of the switch's
+        // centre.
         let colors = theme_by_id(0).colors;
         let (text, menu_fill) = (colors.text.to_color32(), colors.menu_fill.to_color32());
         for (ppp, scale) in CONFIGS {
@@ -2345,12 +2368,14 @@ mod tests {
             assert!(Settings::default().ghost_notes && !Settings::default().middle_c_is_c4);
             let dots = |rig: &Rig, label: &str| -> Vec<(egui::Pos2, Color32)> {
                 let control = rig.rect_of(row_id(index(label)));
+                let middle = control.center().y;
                 (rig.shapes.iter())
                     .filter_map(|s| match &s.shape {
                         egui::Shape::Circle(c)
                             if (c.radius - 2.0 * t).abs() < 0.01
-                                && control.y_range().contains(c.center.y)
-                                && (c.center.x - (rig.left + 2.25 * u)).abs() < 0.01 =>
+                                && (c.center.y - middle).abs() < 0.01
+                                && ((c.center.x - (rig.left + 2.25 * u - 4.0 * t)).abs() < 0.01
+                                    || (c.center.x - (rig.left + 2.25 * u + 4.0 * t)).abs() < 0.01) =>
                         {
                             Some((c.center, c.fill))
                         }
@@ -2364,8 +2389,8 @@ mod tests {
                 let found = dots(&rig, label);
                 let want = [(
                     pos2(
-                        rig.left + 2.25 * u,
-                        middle + if on { -4.0 * t } else { 4.0 * t },
+                        rig.left + 2.25 * u + if on { 4.0 * t } else { -4.0 * t },
+                        middle,
                     ),
                     if on { text } else { menu_fill },
                 )];
@@ -2380,7 +2405,9 @@ mod tests {
             let middle = rig.rect_of(row_id(index("Enable ghost notes"))).center().y;
             let found = dots(&rig, "Enable ghost notes");
             assert!(
-                (found[0].0.y - (middle + 4.0 * t)).abs() < 0.01 && found[0].1 == menu_fill,
+                (found[0].0.x - (rig.left + 2.25 * u - 4.0 * t)).abs() < 0.01
+                    && (found[0].0.y - middle).abs() < 0.01
+                    && found[0].1 == menu_fill,
                 "{at}: {found:?}"
             );
         }
@@ -2903,7 +2930,7 @@ mod tests {
                     button.expand(1.0).contains_rect(*name),
                     "ppp {ppp} scale {scale}: `{shown}` {name:?} runs out of {button:?}"
                 );
-                // It shrank or was cut: it is not the plain 10 pt name.
+                // It shrank or was cut: it is not the plain 12 pt name.
                 assert_ne!(shown, long, "ppp {ppp} scale {scale}");
             }
         }

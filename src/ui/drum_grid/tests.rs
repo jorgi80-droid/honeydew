@@ -892,10 +892,12 @@ impl Rig {
         })
     }
 
-    /// The hit colour on page `prop` of a hit at `value`.
-    fn hit_color(&self, prop: Prop, value: u16, selected: bool) -> Color32 {
+    /// The hit colour on page `prop` of a hit at `value` on pad `pad`: the pad's `--sample-*` colour
+    /// ([`sample_color`], USULAN) where it has one, the channel colour otherwise.
+    fn hit_color(&self, pad: usize, prop: Prop, value: u16, selected: bool) -> Color32 {
         let theme = theme_by_id(0);
-        let color = channel_color(self.song.channels[CH].hue, &theme);
+        let color = sample_color(Kit.names(pad).0)
+            .unwrap_or_else(|| channel_color(self.song.channels[CH].hue, &theme));
         hit_color(
             &hit_tints(&theme.colors, color, prop),
             prop,
@@ -1281,7 +1283,10 @@ fn the_snap_button_has_the_ruler_cell_in_place_of_swing() {
 fn hits_are_drawn_over_their_length_2_px_into_the_row_on_a_1_px_background_frame() {
     for (ppp, px) in [(1.0, 1.0), (2.0, 0.5)] {
         let rig = Rig::at_ppp(notes_lane(&[drum(1, 64, 32.0), drum(2, 128, 0.0)]), ppp);
-        let fill = rig.hit_color(Prop::Velocity, 100, false);
+        // USULAN: each pad's hits take its `--sample-*` colour — the Snare's and the Hat's differ.
+        let snare = rig.hit_color(1, Prop::Velocity, 100, false);
+        let hat = rig.hit_color(2, Prop::Velocity, 100, false);
+        assert_ne!(snare, hat);
         let bg = theme_by_id(0).colors.background.to_color32();
         // Row 1 is Y0 + 64 … Y0 + 128 (the ruler cut to whole pixels: 52.5 points at ppp 2): the hit is 2 px in from
         // each.
@@ -1296,11 +1301,54 @@ fn hits_are_drawn_over_their_length_2_px_into_the_row_on_a_1_px_background_frame
             pos2(x(128.0), y(row(2.0))),
             pos2(x(128.0), row(3.0) - 2.0 * px),
         );
-        assert_eq!(rig.rects(fill), [hit, zero], "ppp {ppp}");
+        assert_eq!(rig.rects(snare), [hit], "ppp {ppp}");
+        assert_eq!(rig.rects(hat), [zero], "ppp {ppp}");
         let frames = rig.rects(bg);
         assert!(frames.contains(&hit.expand(px)), "ppp {ppp}");
         assert!(frames.contains(&zero.expand(px)), "ppp {ppp}");
     }
+}
+
+#[test]
+fn sample_color_maps_pad_names_to_the_sample_tokens() {
+    // USULAN (bukan port Suhina asli): the `--sample-*` values of `MUSE-PACK/tokens/tokens.css`.
+    use crate::theme::Rgba;
+    assert_eq!(sample_color("Kick"), Some(Rgba::hex(0xD06E5E)));
+    assert_eq!(sample_color("Hard Kick"), Some(Rgba::hex(0xD06E5E)));
+    assert_eq!(sample_color("Snare"), Some(Rgba::hex(0x73AAC0)));
+    assert_eq!(sample_color("Clap"), Some(Rgba::hex(0x5EC0B0)));
+    assert_eq!(sample_color("Closed Hat"), Some(Rgba::hex(0xC6AC5E)));
+    assert_eq!(sample_color("Open Hat"), Some(Rgba::hex(0xD08F6E)));
+    assert_eq!(sample_color("Hat"), Some(Rgba::hex(0xD8C47A)));
+    assert_eq!(sample_color("Rim"), Some(Rgba::hex(0x8CA8E0)));
+    assert_eq!(sample_color("Tom"), Some(Rgba::hex(0xB074A4)));
+    assert_eq!(sample_color("Low Tom"), Some(Rgba::hex(0xB074A4)));
+    assert_eq!(sample_color("Crash"), Some(Rgba::hex(0xE0A0C8)));
+    assert_eq!(sample_color("Ride"), Some(Rgba::hex(0xC8B8E8)));
+    assert_eq!(sample_color("Cymbal"), Some(Rgba::hex(0xA497CC)));
+    assert_eq!(sample_color("Cowbell"), Some(Rgba::hex(0x8FC06E)));
+    // A sample name or a custom name is not a pad name: no colour, the caller falls back to the channel colour.
+    assert_eq!(sample_color("808 Kick"), None);
+    assert_eq!(sample_color("My Kick"), None);
+    assert_eq!(sample_color(""), None);
+}
+
+#[test]
+fn a_selected_hit_gets_a_1_px_text_outline() {
+    // USULAN: a selected step's bright edge, as the drumstep proposal's selected step.
+    let mut rig = Rig::new(notes_lane(&[drum(1, 64, 32.0)]));
+    rig.click(at(1, 80.0));
+    assert_eq!(rig.selected(), [true]);
+    let text = theme_by_id(0).colors.text.to_color32();
+    // The Snare hit's drawn rect at ppp 1: 2 px into its row, over its length.
+    let hit = Rect::from_min_max(pos2(GRID_X + 64.0, Y0 + 66.0), pos2(GRID_X + 96.0, Y0 + 126.0));
+    let outlined = rig.shapes.iter().any(|s| match &s.shape {
+        egui::Shape::Rect(r) => {
+            r.rect == hit && r.stroke.color == text && (r.stroke.width - 1.0).abs() < 1e-3
+        }
+        _ => false,
+    });
+    assert!(outlined, "no 1 px text outline on the selected hit");
 }
 
 #[test]
@@ -1336,7 +1384,7 @@ fn a_tapped_hit_pops_in_from_its_centre() {
     let mut rig = Rig::new(empty_clip());
     rig.click(at(1, 47.0));
     // The tap's frame and the next: the click helper's extra frame showed it first, at a = 1, nothing.
-    let fill = rig.hit_color(Prop::Velocity, 255, false);
+    let fill = rig.hit_color(1, Prop::Velocity, 255, false);
     let size = |rig: &Rig| rig.rects(fill).first().map(|r| (r.center().x, r.width()));
     assert_eq!(size(&rig), Some((GRID_X + 48.0, 0.0)));
     rig.frame_after(1.0 / 60.0, vec![]);
@@ -1372,7 +1420,7 @@ fn the_time_axis_opens_at_4_u_a_beat_pinches_and_scrolls_twice_the_clip() {
     let v = rig.view.views[&key];
     assert!((v.x - (8.0 - 1072.0 / 640.0)).abs() < 1e-6, "{}", v.x);
     // The hits follow: tick 0 at the grid's left less the scroll.
-    let fill = rig.hit_color(Prop::Velocity, 100, false);
+    let fill = rig.hit_color(0, Prop::Velocity, 100, false);
     assert!(rig.rects(fill).is_empty(), "scrolled out of view");
 }
 
@@ -1388,7 +1436,7 @@ fn the_graph_lane_lists_three_pages_and_bars_span_each_hit_of_the_current_row() 
     assert_eq!(rig.text_at("Repeat"), None);
     // The lane is 270 points tall from y 270 (f 0.5 of the 540-point view, whose top margin is 0); its value area starts
     // 4 px lower, right of the header column.
-    let fill = rig.hit_color(Prop::Velocity, 100, false);
+    let fill = rig.hit_color(0, Prop::Velocity, 100, false);
     let bar = |x0: f32, x1: f32| {
         let top = (540.0 - 266.0 * 100.0 / 255.0_f32).round();
         Rect::from_min_max(pos2(x0, top), pos2(x1, 540.0))

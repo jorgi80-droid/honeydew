@@ -17,7 +17,8 @@
 //! - A disc at (frequency, bottom − gain·h) of radius trunc(0.3 U) + 0.25 U·p. Its colour is
 //!   lerp(`menuFill`, `text`, 0.3·p) (at most 30 % `text`). p = proximity of the last pointer position (hover
 //!   counts): max(0, (0.75 U − distance)/0.75 U). No ring or outline.
-//! - The band number `1`…`4` centred on the disc, FontSize 2, `background` colour.
+//! - The band number `1`…`4` centred on the disc, 12 pt, in the ink `text_on` picks for the disc (Suhina's 4.5:1
+//!   contrast rule): the old `background` ink on the grey `menuFill` discs is ~1.6:1 (theme 9).
 //! 4. The selected band (= current tab) is drawn last the same way, but the line is channel-coloured and the disc is
 //!    lerp(channel, `text`, 0.3·p) (p = 1 while it is being dragged).
 //!
@@ -42,6 +43,7 @@ use eframe::egui::{Color32, Id, Pos2, Rect, Sense, Ui, Vec2, pos2};
 use crate::metrics::Metrics;
 use crate::panels::build::*;
 use crate::params::module_spec;
+use crate::theme::Rgba;
 use crate::ui::UiCtx;
 
 const KIND: &str = "LowShelf · Peak · HiShelf";
@@ -302,15 +304,16 @@ pub(super) fn handles(
         let x = m.floor_px(c.x).min(rect.right() - px);
         painter.rect_filled(Rect::from_x_y_ranges(x..=x + px, rect.y_range()), 0.0, line);
         painter.circle_filled(c, radius(m, p), disc);
-        let font = m.font_id(FontSize::Pt10);
+        let font = m.font_id(FontSize::Pt12);
         let name = (k + 1).to_string();
-        painter.text(
-            c,
-            Align2::CENTER_CENTER,
-            name,
-            font,
-            colors.background.to_color32(),
-        );
+        let number_ink = colors
+            .text_on(Rgba::rgb(
+                disc.r() as f32 / 255.0,
+                disc.g() as f32 / 255.0,
+                disc.b() as f32 / 255.0,
+            ))
+            .to_color32();
+        painter.text(c, Align2::CENTER_CENTER, name, font, number_ink);
     }
 }
 
@@ -579,13 +582,18 @@ mod tests {
     #[test]
     fn the_display_draws_fill_0_db_line_bars_then_the_handles_in_theme_roles() {
         let colors = theme_by_id(0).colors;
-        let [control, module, menu, background] = [
-            colors.control_fill,
-            colors.module_fill,
-            colors.menu_fill,
-            colors.background,
-        ]
-        .map(|c| c.to_color32());
+        let [control, module, menu] = [colors.control_fill, colors.module_fill, colors.menu_fill]
+            .map(|c| c.to_color32());
+        // The band number's ink is what `text_on` picks for its disc.
+        let ink_on = |c: Color32| {
+            colors
+                .text_on(Rgba::rgb(
+                    c.r() as f32 / 255.0,
+                    c.g() as f32 / 255.0,
+                    c.b() as f32 / 255.0,
+                ))
+                .to_color32()
+        };
         for ppp in [1.0, 2.0] {
             let shapes = display_shapes(TYPE_ID, 2, &[], &on_tab(0), content(), ppp);
             assert_eq!(shapes.len(), 2 + 56 + 4 * 3, "ppp {ppp}");
@@ -624,7 +632,7 @@ mod tests {
                 );
                 assert!(close(d.center.y, rect.center().y));
                 assert_eq!(d.radius, radius(&metrics(ppp), 0.0));
-                assert_eq!(n.fallback_color, background);
+                assert_eq!(n.fallback_color, ink_on(d.fill), "band {i}");
                 let name = (if selected { 1 } else { i + 2 }).to_string();
                 assert_eq!(n.galley.text(), name);
                 assert!(close(

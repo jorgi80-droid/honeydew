@@ -230,13 +230,13 @@ fn an_xy_pad_draws_through_kit_d() {
 
 #[test]
 fn the_multi_fx_pad_names_its_axes_for_the_fx_kind() {
-    // The X and Y names in FontSize 1 and the channel colour, inside the pad.
+    // The X and Y names in the label size (12 pt) and the channel colour, inside the pad.
     let mut rig = Rig::new(4, crate::panels::panel_for(4).unwrap().clone(), RECT);
     let pad = rig.rect_of(4);
     assert_eq!(rig.texts_in(pad), ["Feedback", "Filter"]);
     let t = rig.text_shape("Filter").unwrap();
     let format = &t.galley.job.sections[0].format;
-    let size = super::metrics().font_id(crate::metrics::FontSize::Pt8).size;
+    let size = super::metrics().font_id(crate::metrics::FontSize::Pt12).size;
     assert_eq!((format.font_id.size, format.color), (size, Color32::RED));
     rig.module.params[1] = crate::params::menu_value(6, 8);
     rig.frame(vec![]);
@@ -429,7 +429,7 @@ fn a_menu_button_shows_its_item_and_edits_its_param_or_setting() {
 }
 
 #[test]
-fn text_toggles_and_right_labels_default_to_font_size_2() {
+fn text_toggles_and_right_labels_default_to_12_pt() {
     let panel = Panel::new(hstack([
         text_toggle(6, "Play").p(5),
         toggle_right(5, "Sync").p(7),
@@ -444,9 +444,9 @@ fn text_toggles_and_right_labels_default_to_font_size_2() {
             .size
     };
     let pt = |f| super::metrics().font_id(f).size;
-    assert_eq!(size("Play"), pt(FontSize::Pt10));
-    assert_eq!(size("Sync"), pt(FontSize::Pt10));
-    // Other labels stay FontSize 1, and `.font()` overrides the default.
-    assert_eq!(size("Snap"), pt(FontSize::Pt8));
+    assert_eq!(size("Play"), pt(FontSize::Pt12));
+    assert_eq!(size("Sync"), pt(FontSize::Pt12));
+    // Other labels are 12 pt too, and `.font()` overrides the default.
+    assert_eq!(size("Snap"), pt(FontSize::Pt12));
     assert_eq!(size("Small"), pt(FontSize::Pt8));
 }

@@ -1012,12 +1012,13 @@ mod component {
     use crate::metrics::{DEFAULT_UI_SCALE, Metrics};
     use crate::song::scales::{SCALES, scale_to_stored};
     use crate::song::{ChannelKind, Event, PPQ, Song};
-    use crate::theme::theme_by_id;
+    use crate::theme::{channel_color, theme_by_id};
     use crate::ui::UiCtx;
     use crate::ui::clips::{Selection, place_row};
     use crate::ui::piano_roll::notes::{Geom, SnapMode};
     use crate::ui::piano_roll::{
-        BEAT_U, PianoRoll, PianoRollAction, ROW_U, Remembered, RollOptions,
+        BEAT_U, GHOST_ALPHA, KEYS_W, NOTE_H_U, PAST_END_GRID_ALPHA, STRIP_W, WHITE_C_MIX,
+        note_fill, PianoRoll, PianoRollAction, ROW_U, Remembered, RollOptions,
     };
     use crate::ui::timeline;
 
@@ -1029,8 +1030,8 @@ mod component {
             y: 349.0,
         },
     };
-    /// Scrolled so that key 72's row is the top one; the grid starts at (50, [`TOP`]) (the 1.5 U key column and t), a
-    /// beat is 64 points, a row 16.
+    /// Scrolled so that key 72's row is the top one; the grid starts at (106, [`TOP`]) (the 1 U scale strip, the
+    /// 2.25 U key column and t), a beat is 64 points, a row 16.
     const SCROLL_Y: f32 = 880.0;
     /// The grid's top: the ruler's height at U = 32.
     const TOP: f32 = 52.0;
@@ -1047,7 +1048,7 @@ mod component {
     /// x of `tick` and the y of the middle of `key`'s row, in the default view.
     fn at(tick: f64, key: u8) -> Pos2 {
         let g = Geom {
-            origin: pos2(50.0, TOP - SCROLL_Y),
+            origin: pos2(106.0, TOP - SCROLL_Y),
             beat_w: 64.0,
             row_h: 16.0,
         };
@@ -1326,8 +1327,8 @@ mod component {
 
     #[test]
     fn at_beat_0_the_lines_left_half_shows_in_the_gap_after_the_key_column() {
-        // The playhead line's z-order: the key column covers only what lies left of its right edge (x 48); the grid
-        // starts t = 2 points on, at the line's centre (x 50).
+        // The playhead line's z-order: the key column covers only what lies left of its right edge (x 104); the
+        // grid starts t = 2 points on, at the line's centre (x 106).
         let mut rig = Rig::new(vec![]);
         rig.frame(vec![]);
         let c = theme_by_id(0).colors;
@@ -1336,10 +1337,10 @@ mod component {
             .read_response(egui::Id::new("piano_roll").with("grid")))
         .unwrap()
         .rect;
-        // What shows of it reaches both sides of x 50, over the grid's height.
+        // What shows of it reaches both sides of x 106, over the grid's height.
         let both_sides = |fill: egui::Color32| {
             (rig.visible.iter()).any(|&(r, f)| {
-                f == fill && r.y_range() == grid.y_range() && r.left() < 50.0 && r.right() > 50.0
+                f == fill && r.y_range() == grid.y_range() && r.left() < 106.0 && r.right() > 106.0
             })
         };
         assert!(both_sides(c.text.to_color32()), "the line, both halves");
@@ -1388,7 +1389,7 @@ mod component {
 
     #[test]
     fn the_grid_and_the_time_ruler_start_t_after_the_key_column() {
-        // A t gap (2 points at U = 32) after the 1.5 U column, as in the mini mixer's ruler row.
+        // A t gap (2 points at U = 32) after the 1 U strip and the 2.25 U column, as in the mini mixer's ruler row.
         let mut rig = Rig::new(vec![]);
         rig.frame(vec![]);
         let grid = (rig
@@ -1396,7 +1397,7 @@ mod component {
             .read_response(egui::Id::new("piano_roll").with("grid")))
         .unwrap()
         .rect;
-        assert_eq!(grid.left(), 48.0 + 2.0);
+        assert_eq!(grid.left(), 104.0 + 2.0);
         // Tick 0's ruler tap lands on the grid's edge.
         assert_eq!(at(0.0, 60).x, grid.left());
     }
@@ -2011,7 +2012,7 @@ mod component {
     }
 
     /// The grid at the rig's size, and a right click.
-    const GRID: Rect = Rect::from_min_max(pos2(50.0, TOP), pos2(1170.0, 349.0));
+    const GRID: Rect = Rect::from_min_max(pos2(106.0, TOP), pos2(1170.0, 349.0));
 
     fn right_click(rig: &mut Rig, p: Pos2) {
         rig.frame(vec![In::PointerMoved(p)]);
@@ -2219,11 +2220,11 @@ mod component {
             "{scroll:?}"
         );
         let p = pos2(600.0, 200.0);
-        let before = rig.roll.geom(pos2(50.0, TOP), 32.0);
+        let before = rig.roll.geom(pos2(106.0, TOP), 32.0);
         // A trackpad pinch over the grid zooms the time only.
         rig.frame(vec![In::PointerMoved(p), In::Zoom(2.0)]);
         assert_eq!((rig.roll.beat_u, rig.roll.row_u), (4.0, 0.5));
-        let after = rig.roll.geom(pos2(50.0, TOP), 32.0);
+        let after = rig.roll.geom(pos2(106.0, TOP), 32.0);
         assert!((after.tick(p.x) - before.tick(p.x)).abs() < 1e-3);
         assert!(after.key(p.y) == before.key(p.y));
     }
@@ -2243,7 +2244,7 @@ mod component {
                 },
             ]);
         };
-        let g = |rig: &Rig| rig.roll.geom(pos2(50.0, TOP), 32.0);
+        let g = |rig: &Rig| rig.roll.geom(pos2(106.0, TOP), 32.0);
         let row_at = |g: Geom, y: f32| (y - g.origin.y) / g.row_h;
         let tick_at = |g: Geom, x: f32| g.tick(x);
         // The key column: the rows, the row under the pointer kept.
@@ -2284,8 +2285,8 @@ mod component {
                 ]);
             }
         };
-        let (ruler, keys) = (pos2(600.0, 24.0), pos2(20.0, 200.0));
-        let grid = vec2(RECT.width() - 50.0, RECT.height() - TOP);
+        let (ruler, keys) = (pos2(600.0, 24.0), pos2(68.0, 200.0));
+        let grid = vec2(RECT.width() - 106.0, RECT.height() - TOP);
         wheel(&mut rig, ruler, -400.0);
         wheel(&mut rig, keys, -400.0);
         // Out: the whole clip and all 128 keys in view.
@@ -2302,7 +2303,7 @@ mod component {
     fn the_key_column_plays_its_keys_and_never_scrolls() {
         let mut rig = Rig::new(vec![]);
         let scroll = rig.roll.scroll;
-        let c5 = at(0.0, 72) - vec2(at(0.0, 72).x - 20.0, 0.0);
+        let c5 = at(0.0, 72) - vec2(at(0.0, 72).x - 68.0, 0.0);
         rig.frame(vec![In::PointerMoved(c5)]);
         rig.button(c5, PointerButton::Primary, true);
         assert_eq!(rig.sounds, [(72, Some(crate::app::KEY_VELOCITY))]);
@@ -2326,11 +2327,12 @@ mod component {
         })
     }
 
-    /// The column's label texts, with their fill and font size.
+    /// The key column's label texts, with their fill and font size: only the column's own (the scale strip's
+    /// octave names sit left of x 32).
     fn key_labels(rig: &Rig) -> Vec<(String, egui::Color32, Rect, f32)> {
         (rig.shapes.iter())
             .filter_map(|s| match s {
-                egui::Shape::Text(t) if t.pos.x < 48.0 => Some((
+                egui::Shape::Text(t) if (32.0..104.0).contains(&t.pos.x) => Some((
                     t.galley.text().to_owned(),
                     t.fallback_color,
                     Rect::from_min_size(t.pos, t.galley.size()),
@@ -2349,14 +2351,14 @@ mod component {
     }
 
     #[test]
-    fn a_black_keys_row_spans_the_whole_key_column_and_plays_its_key_there() {
+    fn a_black_key_is_two_thirds_of_the_key_column_and_plays_its_key_there() {
         let mut rig = Rig::new(vec![]);
         let black = theme_by_id(0).colors.black_key.to_color32();
-        // A#5 (70): the third row, the column's full 1.5 U.
-        let row = Rect::from_x_y_ranges(0.0..=48.0, TOP + 32.0..=TOP + 48.0);
+        // A#5 (70): the third row, the column's left two thirds (keys 32..80).
+        let row = Rect::from_x_y_ranges(32.0..=80.0, TOP + 32.0..=TOP + 48.0);
         assert!(shows(&rig, row, black), "{:?}", rig.visible);
         // Its right end plays it.
-        let p = pos2(46.0, at(0.0, 70).y);
+        let p = pos2(78.0, at(0.0, 70).y);
         rig.frame(vec![In::PointerMoved(p)]);
         rig.button(p, PointerButton::Primary, true);
         assert_eq!(rig.sounds, [(70, Some(crate::app::KEY_VELOCITY))]);
@@ -2364,63 +2366,104 @@ mod component {
     }
 
     #[test]
-    fn two_white_keys_meet_on_a_1_px_background_line_at_a_third_and_no_gap() {
+    fn two_white_keys_meet_on_a_1_px_border_strong_line_and_no_gap() {
         let rig = Rig::new(vec![]);
         let c = theme_by_id(0).colors;
         // Under C6, over B5.
-        let line = Rect::from_x_y_ranges(0.0..=48.0, TOP + 15.0..=TOP + 16.0);
-        let faint = c.background.to_color32().gamma_multiply(0.3);
-        assert!(shows(&rig, line, faint), "{:?}", rig.visible);
-        // The line lies on C6's full row.
-        let c6 = Rect::from_x_y_ranges(0.0..=48.0, TOP..=TOP + 16.0);
-        assert!(shows(&rig, c6, c.white_key.to_color32()));
+        let line = Rect::from_x_y_ranges(32.0..=104.0, TOP + 15.0..=TOP + 16.0);
+        assert!(
+            shows(&rig, line, c.border_strong.to_color32()),
+            "{:?}",
+            rig.visible
+        );
+        // The line lies on C6's full row, which is the darker C white.
+        let white_c = c.white_key.mix(c.black_key, WHITE_C_MIX).to_color32();
+        let c6 = Rect::from_x_y_ranges(32.0..=104.0, TOP..=TOP + 16.0);
+        assert!(shows(&rig, c6, white_c));
     }
 
     #[test]
-    fn a_c_row_has_a_channel_colour_bar_down_its_left_edge() {
+    fn a_c_row_is_the_darker_c_white_with_no_channel_bar() {
         let rig = Rig::new(vec![]);
-        let theme = theme_by_id(0);
-        let ink = crate::theme::channel_color(rig.song.channels[1].hue, &theme).to_color32();
-        // ceil(0.1 U) = 4 px wide, the row's full height: C6 (the top row) and C5, 12 rows down.
+        let c = theme_by_id(0).colors;
+        let white_c = c.white_key.mix(c.black_key, WHITE_C_MIX).to_color32();
+        // C6 (the top row) and C5, 12 rows down: the whole key column.
         for top in [TOP, TOP + 12.0 * 16.0] {
-            let bar = Rect::from_x_y_ranges(0.0..=4.0, top..=top + 16.0);
-            assert!(shows(&rig, bar, ink), "{top}: {:?}", rig.visible);
+            let row = Rect::from_x_y_ranges(32.0..=104.0, top..=top + 16.0);
+            assert!(shows(&rig, row, white_c), "{top}: {:?}", rig.visible);
         }
     }
 
     #[test]
-    fn a_c_label_starts_just_right_of_the_bar_centred_on_its_row_in_black_key_disabled() {
+    fn a_c_label_is_right_aligned_5_px_from_the_key_column_s_right_edge() {
         let rig = Rig::new(vec![]);
-        let grey = theme_by_id(0).colors.black_key_disabled.to_color32();
+        let ink = theme_by_id(0).colors.text_on_color_dark.to_color32();
         let labels = key_labels(&rig);
         let (_, color, rect, size) = (labels.iter())
             .find(|l| l.0 == "C6")
             .unwrap_or_else(|| panic!("{labels:?}"));
-        assert_eq!(*color, grey);
-        // 0.08 U after the 4 px bar; centred on the row's middle.
-        assert!((rect.left() - (4.0 + 0.08 * 32.0)).abs() < 1e-3, "{rect:?}");
+        assert_eq!(*color, ink);
+        // 5 px (0.19 U) in from the column's right edge (x 104); centred on the row's middle.
+        assert!((rect.right() - (104.0 - 0.19 * 32.0)).abs() < 1e-3, "{rect:?}");
         assert!((rect.center().y - (TOP + 8.0)).abs() <= 0.5, "{rect:?}");
         // 0.95 × the 16 px row = 7.6 pt: floor(32 · 7.6 / 16) = 15 px.
         assert_eq!(*size, 15.0);
     }
 
     #[test]
-    fn the_label_grows_with_the_rows_up_to_12_pt_and_short_rows_keep_the_bar_without_it() {
+    fn the_label_grows_with_the_rows_up_to_12_pt_and_short_rows_keep_the_c_fill_without_it() {
         let mut rig = Rig::new(vec![]);
         let theme = theme_by_id(0);
-        let ink = crate::theme::channel_color(rig.song.channels[1].hue, &theme).to_color32();
+        let white_c = theme
+            .colors
+            .white_key
+            .mix(theme.colors.black_key, WHITE_C_MIX)
+            .to_color32();
         let size = |rig: &Rig| key_labels(rig).iter().find(|l| l.0 == "C6").map(|l| l.3);
         // 2 U rows: 0.95 × 64 px is over 12 pt (24 px).
         rows_at(&mut rig, 2.0);
         assert_eq!(size(&rig), Some(24.0));
-        // 0.375 U rows: 0.95 × 12 px is under 6 pt (12 px): no label, the bar stays.
+        // 0.375 U rows: 0.95 × 12 px is under 6 pt (12 px): no label, the C row keeps its darker fill.
         rows_at(&mut rig, 0.375);
         assert!(key_labels(&rig).is_empty(), "{:?}", key_labels(&rig));
-        let bar = Rect::from_x_y_ranges(0.0..=4.0, TOP..=TOP + 12.0);
-        assert!(shows(&rig, bar, ink), "{:?}", rig.visible);
+        let row = Rect::from_x_y_ranges(32.0..=104.0, TOP..=TOP + 12.0);
+        assert!(shows(&rig, row, white_c), "{:?}", rig.visible);
         // 0.4375 U rows (14 px): 0.95 × 14 = 13.3 px, 6.65 pt.
         rows_at(&mut rig, 0.4375);
         assert_eq!(size(&rig), Some(13.0));
+    }
+
+    #[test]
+    fn the_piano_roll_uses_suhina_s_strip_key_column_note_and_ghost_sizes() {
+        // 26 px strip + 60 px key column at 26.67 pt a U; a note's 4 pt bar; ghosts at 0.25.
+        assert_eq!((STRIP_W, KEYS_W), (1.0, 2.25));
+        assert!((NOTE_H_U - 0.15).abs() < 1e-6);
+        assert!((GHOST_ALPHA - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn notes_take_the_channel_colour_and_brighten_with_velocity() {
+        let theme = theme_by_id(9);
+        let color = channel_color(0.55, &theme);
+        let (dim, loud) = (note_fill(color, 1), note_fill(color, 255));
+        let [dr, dg, db, _] = dim.to_array();
+        let [lr, lg, lb, _] = loud.to_array();
+        assert!(lr > dr && lg > dg && lb > db, "{dim:?} {loud:?}");
+        // The loudest note is the channel colour at full strength.
+        let full = color.to_color32().to_array();
+        assert_eq!([lr, lg, lb], [full[0], full[1], full[2]], "{loud:?}");
+    }
+
+    #[test]
+    fn the_scale_strip_names_the_octaves_left_of_the_keys() {
+        let rig = Rig::new(vec![]);
+        let mut strip: Vec<String> = (rig.texts.iter())
+            .filter(|(_, r)| r.center().x < 32.0 && r.center().y < LANE_TOP)
+            .map(|(s, _)| s.clone())
+            .collect();
+        strip.sort();
+        // Keys 72 down to 55 show: C6 and C5.
+        assert_eq!(strip, ["C5", "C6"]);
     }
 
     #[test]
@@ -3230,7 +3273,7 @@ mod component {
         let c = theme_by_id(0).colors;
         let row = |key: u8| {
             let top = TOP + f32::from(72 - key) * 16.0;
-            Rect::from_x_y_ranges(0.0..=48.0, top..=top + 16.0)
+            Rect::from_x_y_ranges(32.0..=104.0, top..=top + 16.0)
         };
         assert!(shows(&rig, row(65), c.white_key.to_color32()));
         rig.tap(rig.text(&five[0]).unwrap());
@@ -3238,9 +3281,12 @@ mod component {
         assert_eq!(rig.all, [DONE]);
         rig.frame(vec![]);
         assert!(rows(&rig).is_empty(), "the dialog stayed open");
-        // The picked scale shows on the keys as on the keyboard (#77): F is out of D major, F# in.
-        assert!(shows(&rig, row(65), c.white_key_disabled.to_color32()));
-        assert!(shows(&rig, row(66), c.black_key.to_color32()));
+        // The picked scale no longer dims the keys: F stays white, F# black; the scale shows as the 2 px marks
+        // at the column's right edge.
+        assert!(shows(&rig, row(65), c.white_key.to_color32()));
+        // F# is black: its cap is the column's left two thirds.
+        let black = Rect::from_x_y_ranges(32.0..=80.0, TOP + 6.0 * 16.0..=TOP + 7.0 * 16.0);
+        assert!(shows(&rig, black, c.black_key.to_color32()));
         // With key names on, the scale's keys are named, black ones too; C rows keep their octave label.
         rig.opts.key_names = true;
         rig.frame(vec![]);
@@ -3354,12 +3400,12 @@ mod component {
     // ---- the graph lane ----
 
     /// In the graph lane's tab on the editor's bottom edge while the lane is closed (centred on the key column's
-    /// right edge, x 1.5 U).
-    const KNOB: Pos2 = pos2(48.0, 340.0);
-    /// The lane at the first show (f 0.5 of H = 349, the editor below its top window margin, which is 0: the ruler
-    /// counts): its strip from y 349 − trunc(174.5) = 175, its list and value area under the 4 px gap, 170 tall.
-    const STRIP_TOP: f32 = 175.0;
-    const LANE_TOP: f32 = 179.0;
+    /// right edge, x 1 U + 2.25 U).
+    const KNOB: Pos2 = pos2(104.0, 340.0);
+    /// The lane at the first show (f 0.2 of H = 349, the editor below its top window margin, which is 0: the ruler
+    /// counts): its strip from y 349 − trunc(69.8) = 280, its list and value area under the 4 px gap, 65 tall.
+    const STRIP_TOP: f32 = 280.0;
+    const LANE_TOP: f32 = 284.0;
 
     /// The y `v` of the way up the value area.
     fn lane_y(v: f32) -> f32 {
@@ -3406,7 +3452,7 @@ mod component {
         rig.tap(KNOB);
         rig.frame(vec![]);
         let (vel, pan) = (rig.text("Vel").unwrap(), rig.text("Pan").unwrap());
-        assert!(vel.x < 48.0 && pan.x < 48.0, "{vel:?} {pan:?}");
+        assert!(vel.x < 104.0 && pan.x < 104.0, "{vel:?} {pan:?}");
         assert!(
             LANE_TOP < vel.y && vel.y < pan.y && pan.y < 349.0,
             "{vel:?} {pan:?}"
@@ -3416,10 +3462,10 @@ mod component {
             .read_response(egui::Id::new("piano_roll").with("graph"))
             .unwrap()
             .rect;
-        // The value area starts at the grid's x (1.5 U + t): the t gap after the list is `background`.
+        // The value area starts at the grid's x (1 U + 2.25 U + t): the t gap after the list is `background`.
         assert_eq!(
             values,
-            Rect::from_min_max(pos2(50.0, LANE_TOP), pos2(1170.0, 349.0))
+            Rect::from_min_max(pos2(106.0, LANE_TOP), pos2(1170.0, 349.0))
         );
         rig.tap(pan);
         assert_eq!(rig.roll.graph.item, 1);
@@ -3428,7 +3474,7 @@ mod component {
         // The grid ends above the lane, and the tab on the lane's top closes it again.
         rig.tap(pos2(at(500.0, 70).x, 300.0));
         assert_eq!(rig.events().len(), 2);
-        rig.tap(pos2(48.0, STRIP_TOP - 10.0));
+        rig.tap(pos2(104.0, STRIP_TOP - 10.0));
         rig.frame(vec![]);
         assert_eq!(rig.text("Vel"), None);
         assert!(!rig.roll.graph.open);
@@ -3602,14 +3648,21 @@ mod component {
     fn vel_draws_a_stem_and_a_cap_per_note_in_its_tint() {
         let mut rig = lane_rig(vec![n(128, 64.0, 70)]);
         rig.frame(vec![]);
-        // Velocity 204 in the 170 tall area: the top at 349 − 170·0.8 = 213; tick 128 at x 50 + 64.
+        // Velocity 204 in the 65 tall area: the top at 349 − 65·0.8 = 297; tick 128 at x 106 + 64.
         let shapes = &rig.rects;
+        // Suhina's stem: 1 px wide, from the lane's foot to the velocity.
         assert!(
-            shapes.contains(&Rect::from_min_max(pos2(114.0, 213.0), pos2(118.0, 349.0))),
+            shapes.contains(&Rect::from_min_max(pos2(170.0, 297.0), pos2(171.0, 349.0))),
             "the stem: {shapes:?}"
         );
+        // Its 5 × 2 head at the top.
         assert!(
-            shapes.contains(&Rect::from_min_max(pos2(114.0, 213.0), pos2(146.0, 215.0))),
+            shapes.contains(&Rect::from_min_max(pos2(168.0, 296.0), pos2(173.0, 298.0))),
+            "the head: {shapes:?}"
+        );
+        // The 1 px line along the note's length at the head's height (64 ticks = 32 points).
+        assert!(
+            shapes.contains(&Rect::from_min_max(pos2(170.0, 297.0), pos2(202.0, 298.0))),
             "the cap: {shapes:?}"
         );
     }
@@ -3624,19 +3677,25 @@ mod component {
             .filter(|(r, f)| *f == guide && r.height() > 0.0 && r.width() > 1000.0)
             .map(|(r, _)| r.bottom())
             .collect();
-        let want: Vec<f32> = (0..10).map(|k| LANE_TOP + k as f32 * 17.0).collect();
+        let want: Vec<f32> = (0..10)
+            .map(|k| (LANE_TOP + k as f32 * (349.0 - LANE_TOP) / 10.0).round())
+            .collect();
         assert_eq!(guides, want);
     }
 
     #[test]
     fn the_lanes_beat_lines_are_the_grids_marks() {
-        // The grid's beat lines, in `background`: 4 px at a bar, 2 at a beat, 1 finer, at least 0.6 U apart: at 64
-        // points a beat, every half beat; w px from ⌊w/2⌋ px left of the mark, clipped to the value area from x 50.
+        // The grid's beat lines, 1 px each, a bar in `border_strong` and the rest in `border`: at 64 points a
+        // beat, every half beat, at the grid's x, clipped to the value area from x 106.
         let rig = lane_rig(vec![]);
-        let bg = theme_by_id(0).colors.background.to_color32();
+        let c = theme_by_id(0).colors;
+        let (border, strong) = (
+            c.border.to_color32(),
+            c.border_strong.to_color32(),
+        );
         let lines: Vec<(f32, f32)> = (rig.visible.iter())
             .filter(|(r, f)| {
-                *f == bg
+                (*f == border || *f == strong)
                     && r.y_range() == Rangef::new(LANE_TOP, 349.0)
                     && (0.0..=4.0).contains(&r.width())
                     && r.width() > 0.0
@@ -3647,24 +3706,22 @@ mod component {
         assert_eq!(
             lines,
             [
-                (50.0, 2.0),
-                (82.0, 1.0),
-                (113.0, 2.0),
-                (146.0, 1.0),
-                (177.0, 2.0),
-                (210.0, 1.0),
-                (241.0, 2.0),
-                (274.0, 1.0),
-                (304.0, 4.0)
+                (106.0, 1.0),
+                (138.0, 1.0),
+                (170.0, 1.0),
+                (202.0, 1.0),
+                (234.0, 1.0),
+                (266.0, 1.0),
+                (298.0, 1.0)
             ]
         );
     }
 
     // ---- the ruler's gestures and the region menu ----
 
-    /// On the ruler, over content tick `tick`; tick 0 just inside it, right of the snap cell (which ends at x 48).
+    /// On the ruler, over content tick `tick`; tick 0 just inside it, right of the snap cell (which ends at x 104).
     fn ruler(tick: f64) -> Pos2 {
-        pos2(at(tick, 60).x.max(48.5), 24.0)
+        pos2(at(tick, 60).x.max(104.5), 24.0)
     }
 
     /// A long press over `from` (held 0.3 s), dragged to `to` and released: the range (the song's play loop).
@@ -4322,68 +4379,96 @@ mod grid {
     }
 
     #[test]
-    fn the_beat_marks_are_the_shared_adaptive_ones_4_px_bars_2_px_beats_1_px_halves_at_ppp_1_and_2()
-    {
-        let bg = theme_by_id(0).colors.background.to_color32();
+    fn the_beat_marks_are_1_px_border_lines_with_border_strong_bars_at_ppp_1_and_2() {
+        let c = theme_by_id(0).colors;
+        let (border, strong) = (c.border.to_color32(), c.border_strong.to_color32());
         for ppp in [1.0, 2.0] {
             let (rects, grid, u, _) = background(ppp);
-            let px = 1.0 / ppp;
-            // The vertical `background` lines down the whole grid: (left, width in px).
-            let marks: Vec<(f32, f32)> = (rects.iter())
-                .filter(|(r, fill)| *fill == bg && r.y_range() == grid.y_range())
-                .map(|(r, _)| (r.left(), r.width() * ppp))
+            // The vertical lines down the whole grid: (left, width in pt, fill) — 1 px each, a bar in
+            // `border_strong`.
+            let marks: Vec<(f32, f32, Color32)> = (rects.iter())
+                .filter(|(r, fill)| {
+                    (*fill == border || *fill == strong) && r.y_range() == grid.y_range()
+                })
+                .map(|(r, f)| (r.left(), r.width(), *f))
                 .collect();
             // At 2 U a beat the finest level 0.6 U apart is the half beat (1 U); a bar is 4 beats.
-            let want: Vec<(f32, f32)> = (0..)
+            let want: Vec<(f32, f32, Color32)> = (0..)
                 .map(|i| (i, grid.left() + i as f32 * u))
                 .take_while(|&(_, x)| x <= grid.right())
-                .map(|(i, x)| {
-                    let w = match i {
-                        _ if i % 8 == 0 => 4.0,
-                        _ if i % 2 == 0 => 2.0,
-                        _ => 1.0,
-                    };
-                    (x - (w / 2.0f32).floor() * px, w)
-                })
+                .map(|(i, x)| (x, 1.0, if i % 8 == 0 { strong } else { border }))
                 .collect();
             assert_eq!(marks, want, "ppp {ppp}");
         }
     }
 
     #[test]
-    fn rows_are_control_fill_light_rows_module_fill_each_with_its_lines_lit_and_root_rows_and_no_beat_bands()
-     {
+    fn rows_are_background_scale_rows_and_root_rows_each_with_a_1_px_line_lit_and_no_beat_bands() {
         let colors = theme_by_id(0).colors;
-        let (control, module, bg) = (
-            colors.control_fill.to_color32(),
-            colors.module_fill.to_color32(),
-            colors.background.to_color32(),
+        let bg = colors.background.to_color32();
+        let (scale_row, other_row, root_row) = (
+            colors
+                .background
+                .mix(colors.module_fill, 0.75)
+                .to_color32(),
+            bg.gamma_multiply(0.88),
+            colors.panel_hover.to_color32(),
         );
+        let strong = colors.border_strong.to_color32();
         for ppp in [1.0, 2.0] {
             let (rects, grid, _, g) = background(ppp);
             let px = 1.0 / ppp;
-            // 1: `controlFill` over the key rows (all of the grid here).
-            assert_eq!(rects[0], (grid, control), "ppp {ppp}");
+            // 1: `background` over the whole grid.
+            assert_eq!(rects[0], (grid, bg), "ppp {ppp}");
             let row = |k: u8| Rect::from_x_y_ranges(grid.x_range(), g.y(k)..=g.y(k) + g.row_h);
             let shown: Vec<u8> = (0..=127)
                 .filter(|&k| row(k).top() < grid.bottom() && row(k).bottom() > grid.top())
                 .collect();
-            // 2: whole rows, never beat bands.
-            let light: Vec<Rect> = (rects.iter())
-                .filter(|(_, fill)| *fill == module)
-                .map(|(r, _)| *r)
-                .collect();
-            let want: Vec<Rect> = (shown.iter().rev())
-                .filter(|&&k| rows().light[usize::from(k)])
-                .map(|&k| row(k))
-                .collect();
-            assert_eq!(light, want, "ppp {ppp}");
-            // 3: a 1 px `background` α 0.3 line at each row's top and bottom.
-            let line = bg.gamma_multiply(0.3);
-            let lines = rects
-                .iter()
-                .filter(|(r, fill)| *fill == line && r.height() == px);
-            assert_eq!(lines.count(), 2 * shown.len(), "ppp {ppp}");
+            // 2: whole rows, never beat bands, top key first.
+            let rows_of = |fill: Color32| {
+                (rects.iter())
+                    .filter(|(r, f)| *f == fill && r.height() == g.row_h)
+                    .map(|(r, _)| *r)
+                    .collect::<Vec<_>>()
+            };
+            let want = |pred: fn(u8) -> bool| {
+                (shown.iter().rev())
+                    .filter(|&&k| pred(k))
+                    .map(|&k| row(k))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                rows_of(scale_row),
+                want(|k| rows().light[usize::from(k)] && k % 12 != rows().root),
+                "ppp {ppp}"
+            );
+            assert_eq!(
+                rows_of(root_row),
+                want(|k| k % 12 == rows().root && rows().light[usize::from(k)]),
+                "ppp {ppp}"
+            );
+            assert_eq!(
+                rows_of(other_row),
+                want(|k| !rows().light[usize::from(k)]),
+                "ppp {ppp}"
+            );
+            // 3: a 1 px line at each row's bottom: `border_strong` under C, `panel_hover` elsewhere.
+            let lines = |fill: Color32| {
+                (rects.iter())
+                    .filter(|(r, f)| *f == fill && r.height() == px)
+                    .map(|(r, _)| r.top())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                lines(strong),
+                (shown.iter().rev())
+                    .filter(|&&k| k % 12 == 0)
+                    .map(|&k| row(k).bottom() - px)
+                    .collect::<Vec<_>>(),
+                "ppp {ppp}"
+            );
+            let weak_count = shown.iter().filter(|&&k| k % 12 != 0).count();
+            assert_eq!(lines(root_row).len(), weak_count, "ppp {ppp}");
             // 4: the lit row, the channel colour α 0.1.
             let lit = RED.to_color32().gamma_multiply(0.1);
             let lit: Vec<Rect> = (rects.iter())
@@ -4391,32 +4476,28 @@ mod grid {
                 .map(|(r, _)| *r)
                 .collect();
             assert_eq!(lit, [row(64)], "ppp {ppp}");
-            // 6: C rows, a 2 px `background` line at trunc(row bottom) − 2 px across the grid.
-            let roots: Vec<f32> = (rects.iter())
-                .filter(|(r, fill)| {
-                    *fill == bg && r.height() == 2.0 * px && r.x_range() == grid.x_range()
-                })
-                .map(|(r, _)| r.top())
-                .collect();
-            let want: Vec<f32> = (shown.iter().rev())
-                .filter(|&&k| k % 12 == 0)
-                .map(|&k| ((g.y(k) + g.row_h) * ppp).floor() / ppp - 2.0 * px)
-                .collect();
-            assert_eq!(roots, want, "ppp {ppp}");
-            assert!(!want.is_empty());
+            // 5: no 2 px root separator any more.
+            assert!(
+                !(rects.iter()).any(|(r, f)| *f == bg
+                    && r.height() == 2.0 * px
+                    && r.x_range() == grid.x_range()),
+                "ppp {ppp}"
+            );
         }
     }
 
     #[test]
-    fn ghosts_then_black_0_15_past_the_loop_end_then_the_notes() {
+    fn ghosts_then_black_0_35_past_the_loop_end_then_the_notes() {
         let past = Rect::from_min_max(pos2(304.0, 48.0), pos2(1170.0, 349.0));
         let events = [n(0, 128.0, 60)];
         let (rects, ..) = painted(1.0, &|p, _, g, cx| {
-            paint_notes(p, g, (&events, &[false]), &[], Some(past), (RED, None), cx);
+            paint_notes(p, g, (&events, &[false]), &[], Some(past), RED, cx);
         });
+        // The past overlay is black α90; the note is the 4 pt channel-colour bar, velocity 204.
+        let fill = note_fill(RED, 204);
         assert_eq!(
             rects.iter().map(|r| r.1).collect::<Vec<_>>(),
-            [Color32::from_black_alpha(38), RED.to_color32()]
+            [Color32::from_black_alpha(PAST_END_GRID_ALPHA), fill]
         );
         assert_eq!(rects[0].0, past);
     }

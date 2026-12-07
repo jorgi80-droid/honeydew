@@ -956,7 +956,7 @@ pub(crate) fn card(ui_height: f32) -> (Rect, Rect) {
 fn panel_labels_are_drawn_in_full_and_only_clipped_to_the_card() {
     // At 14 U the edge columns' labels are wider than the card leaves them: those overhang it and only the card
     // clips them. The others must lie inside it whole.
-    let pt8 = metrics().font_id(FontSize::Pt8).size;
+    let pt12 = metrics().font_id(FontSize::Pt12).size;
     for (type_id, panel, ui_height, inside, edge) in [
         (
             8,
@@ -998,7 +998,7 @@ fn panel_labels_are_drawn_in_full_and_only_clipped_to_the_card() {
                 .unwrap_or_else(|| panic!("{label} not drawn"));
             let rect = Rect::from_min_size(t.pos, t.galley.size());
             assert!(!t.galley.elided, "{label}");
-            assert_eq!(t.galley.job.sections[0].format.font_id.size, pt8, "{label}");
+            assert_eq!(t.galley.job.sections[0].format.font_id.size, pt12, "{label}");
             assert_eq!(
                 card.contains_rect(rect),
                 inside.contains(label),

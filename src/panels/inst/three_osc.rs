@@ -284,7 +284,7 @@ fn shape(module: &ModuleInstance, p: usize) -> Option<usize> {
 }
 
 /// The custom waveform's file name, or `loading...` while the `loading` flag is set, on
-/// the `OSC` tab while an oscillator's Shape is `Custom`: truncated keeping 5 tail characters, 8 pt, in the channel
+/// the `OSC` tab while an oscillator's Shape is `Custom`: truncated keeping 5 tail characters, 12 pt, in the channel
 /// colour, left and bottom aligned in (m.x + 0.1 U, m.y + 0.4 U, 0.3·m.w, m.h), where m is the module area `area`
 /// (below the card header, tab strip included). Its bottom lands 0.4 U below the area, inside the card's 0.5 U bottom
 /// margin and so inside the card clip.
@@ -311,7 +311,7 @@ fn sample_name(
     let m = cx.m;
     let min = area.min + vec2(m.u(0.1), m.u(0.4));
     let rect = Rect::from_min_size(min, vec2(0.3 * area.width(), area.height()));
-    let font = m.font_id(FontSize::Pt8);
+    let font = m.font_id(FontSize::Pt12);
     widgets::truncated(
         ui.painter(),
         rect,
@@ -468,11 +468,11 @@ fn misc() -> Part {
     let pair = |a: (u32, &'static str, usize), b: (u32, &'static str, usize)| {
         hstack([knob(n(a.0), a.1).p(a.2), knob(n(b.0), b.1).p(b.2)])
     };
-    // A captioned 2×2 knob group of `Levels`: the caption is 10 pt, centred, 1 U tall.
+    // A captioned 2×2 knob group of `Levels`: the caption is 12 pt, centred, 1 U tall.
     let group = |c: u32, caption: &'static str, p: [usize; 4], labels: [&'static str; 4]| {
         vstack([
             text(n(c), caption)
-                .font(FontSize::Pt10)
+                .font(FontSize::Pt12)
                 .align(Align2::CENTER_CENTER)
                 .h(Size::U(1.0)),
             pair((c + 11, labels[0], p[0]), (c + 12, labels[1], p[1])),
@@ -822,21 +822,21 @@ pub const REFERENCE: Reference = Reference {
             rows: &[
                 row(0, Widget::Tabs, TABS, [0.0, 0.0, 16.96, 1.25]).h(Size::U(1.25)),
                 row(81000, Widget::List(Bar::Right), MISC, [0.00, 1.25, 3.39, 6.74]).w(Size::Percent(20.0)),
-                row(83110, Widget::Text, "Adjustment", [3.39, 1.25, 4.45, 1.00]).font(FontSize::Pt10).h(Size::U(1.0))
+                row(83110, Widget::Text, "Adjustment", [3.39, 1.25, 4.45, 1.00]).font(FontSize::Pt12).h(Size::U(1.0))
                     .align(Align2::CENTER_CENTER),
                 row(83121, Widget::Knob, "Pan", [3.39, 2.25, 2.23, 2.87]).p(113),
                 row(83122, Widget::Knob, "Volume", [5.62, 2.25, 2.22, 2.87]).p(114),
                 row(83131, Widget::Knob, "Cutoff", [3.39, 5.12, 2.23, 2.87]).p(115),
                 row(83132, Widget::Knob, "Resonance", [5.62, 5.12, 2.22, 2.87]).p(116),
                 row(83200, Widget::Separator, "", [7.84, 1.25, 0.10, 6.74]).w(Size::U(0.1)),
-                row(83310, Widget::Text, "Vol Tracking", [7.94, 1.25, 4.46, 1.00]).font(FontSize::Pt10).h(Size::U(1.0))
+                row(83310, Widget::Text, "Vol Tracking", [7.94, 1.25, 4.46, 1.00]).font(FontSize::Pt12).h(Size::U(1.0))
                     .align(Align2::CENTER_CENTER),
                 row(83321, Widget::Knob, "Middle", [7.94, 2.25, 2.23, 2.87]).p(125),
                 row(83322, Widget::Knob, "To Pan", [10.17, 2.25, 2.23, 2.87]).p(126),
                 row(83331, Widget::Knob, "To Cutoff", [7.94, 5.12, 2.23, 2.87]).p(127),
                 row(83332, Widget::Knob, "To Resonance", [10.17, 5.12, 2.23, 2.87]).p(128),
                 row(83400, Widget::Separator, "", [12.40, 1.25, 0.10, 6.74]).w(Size::U(0.1)),
-                row(83510, Widget::Text, "Key Tracking", [12.50, 1.25, 4.46, 1.00]).font(FontSize::Pt10).h(Size::U(1.0))
+                row(83510, Widget::Text, "Key Tracking", [12.50, 1.25, 4.46, 1.00]).font(FontSize::Pt12).h(Size::U(1.0))
                     .align(Align2::CENTER_CENTER),
                 row(83521, Widget::Knob, "Middle", [12.50, 2.25, 2.23, 2.87]).p(121),
                 row(83522, Widget::Knob, "To Pan", [14.73, 2.25, 2.23, 2.87]).p(122),

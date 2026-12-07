@@ -1133,7 +1133,7 @@ fn a_button_takes_its_shape_icon_and_font() {
         })
         .collect();
     let pt = |f| metrics().font_id(f).size;
-    assert_eq!(sizes, [pt(FontSize::Pt6), pt(FontSize::Pt10)]);
+    assert_eq!(sizes, [pt(FontSize::Pt6), pt(FontSize::Pt12)]);
 }
 
 // ---- the 3x Osc's custom waveform name ----
@@ -1159,7 +1159,7 @@ fn the_3x_osc_sample_name_hangs_from_the_module_area_while_a_shape_is_custom() {
     let shown = |rig: &Rig| rig.texts().into_iter().find(|(t, _)| t.ends_with("e.wav"));
     assert_eq!(shown(&rig), None, "every Shape is Sine");
     // (m.x + 0.1 U, m.y + 0.4 U, 0.3·m.w, m.h), left and bottom aligned: the bottom 0.4 U below the area, in the card's
-    // bottom margin and inside its clip. Truncated keeping 5 tail characters, 8 pt, in the channel colour.
+    // bottom margin and inside its clip. Truncated keeping 5 tail characters, 12 pt, in the channel colour.
     let placed = |rig: &Rig, text: &str| {
         let at = rig.text_rect(text);
         assert!((at.left() - (area.left() + 0.1 * U)).abs() < 1.0, "{at:?}");
@@ -1170,7 +1170,7 @@ fn the_3x_osc_sample_name_hangs_from_the_module_area_while_a_shape_is_custom() {
         assert!(at.width() <= 0.3 * area.width(), "{at:?}");
         let t = rig.text_shape(text).unwrap();
         let format = &t.galley.job.sections[0].format;
-        assert_eq!(format.font_id.size, metrics().font_id(FontSize::Pt8).size);
+        assert_eq!(format.font_id.size, metrics().font_id(FontSize::Pt12).size);
         assert_eq!(format.color, egui::Color32::RED);
         let clip = rig.shapes.iter().rev().find_map(|c| match &c.shape {
             egui::Shape::Text(t) if t.galley.text() == text => Some(c.clip_rect),

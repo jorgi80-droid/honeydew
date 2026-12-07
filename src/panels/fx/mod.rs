@@ -14,6 +14,7 @@ mod analyzer;
 mod arpeggiator;
 mod autoduck;
 mod autoduck_legacy;
+mod chrome;
 mod chorus;
 mod comb_filter;
 mod compressor;

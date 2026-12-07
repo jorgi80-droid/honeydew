@@ -26,7 +26,9 @@
 //!   starts at 1, a ← 0.6·a per frame, 0 once under 0.01; width and height scale by 1.0515·sin(1.885·(1 − a)) about the
 //!   centre. As in step mode, only a tap's hit pops, counted per 60 Hz frame of input time.
 //! - **Hit colour (both drum modes).** The piano-roll note tint with t from the graph-lane page; selected hits use the
-//!   selected tint. The page is the lane's item whether the lane shows or not.
+//!   selected tint. The page is the lane's item whether the lane shows or not. USULAN (bukan port Suhina asli — Suhina
+//!   tidak punya drumstep): the tint's base is the pad's `--sample-*` colour ([`sample_color`]) where the pad has one,
+//!   the channel colour otherwise; a selected hit also gets a 1 px `text` outline.
 //! - **Tap on an empty cell** creates a hit in that row, one undo step (if a selection is showing, the tap only clears
 //!   it). Start = tap beat rounded to the nearest snap unit (not rounded with Snap off), ≥ 0. Length = the remembered
 //!   length (default 1/4 beat), never below the minimum length. Velocity and pan = the remembered values (defaults 255
@@ -93,7 +95,7 @@ pub(crate) mod edit;
 
 use std::collections::HashMap;
 
-use eframe::egui::{self, Id, Pos2, Rangef, Rect, Response, Sense, Ui, vec2};
+use eframe::egui::{self, Id, Pos2, Rangef, Rect, Response, Sense, Stroke, StrokeKind, Ui, vec2};
 
 use crate::metrics::Metrics;
 use crate::song::{Event, LaneKind, Song, TimeSig};
@@ -127,6 +129,43 @@ const POP_GAIN: f32 = 1.0515;
 const POP_W: f32 = 1.885;
 /// The floating buttons over the selection (free note-grid mode).
 const OPS: [&str; 3] = ["Copy", "Delete", "Snap"];
+
+/// USULAN (bukan port Suhina asli — Suhina tidak punya drumstep; `MUSE-PACK/areas/drumstep.md`): the `--sample-*`
+/// colours of `MUSE-PACK/tokens/tokens.css`, by pad name. `ThemeColors` carries no sample tokens, so the values are
+/// copied here as face-only constants; only the face changes, never the hit, the model or an edit law. A pad name the
+/// table lacks (a custom name, or a kit's own pad) has no colour: the caller falls back to the channel colour.
+const SAMPLE_COLORS: &[(&str, u32)] = &[
+    ("Kick", 0xD06E5E),
+    ("Hard Kick", 0xD06E5E),
+    ("Snare", 0x73AAC0),
+    ("Clap", 0x5EC0B0),
+    ("Closed Hat", 0xC6AC5E),
+    ("Open Hat", 0xD08F6E),
+    ("Hat", 0xD8C47A),
+    ("Rim", 0x8CA8E0),
+    ("Tom", 0xB074A4),
+    ("Low Tom", 0xB074A4),
+    ("Mid Tom", 0xB074A4),
+    ("High Tom", 0xB074A4),
+    ("Crash", 0xE0A0C8),
+    ("Ride", 0xC8B8E8),
+    ("Cymbal", 0xA497CC),
+    ("Cowbell", 0x8FC06E),
+    ("Shaker", 0x8FC06E),
+    ("Crackle", 0x8FC06E),
+    ("Metal", 0x8FC06E),
+    ("Noise Hit", 0x8FC06E),
+];
+
+/// The `--sample-*` colour of the pad named `name` (`--sample-kick` for "Kick", `--sample-hat` for "Hat"), `None`
+/// for a name [`SAMPLE_COLORS`] lacks: the caller falls back to the channel colour. Matches the pad name exactly —
+/// a sample name ("808 Kick") or a custom name is not a pad name.
+pub(crate) fn sample_color(name: &str) -> Option<Rgba> {
+    SAMPLE_COLORS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, rgb)| Rgba::hex(*rgb))
+}
 
 fn id() -> Id {
     Id::new("drum_grid")
@@ -421,7 +460,7 @@ impl DrumGridView {
         ui.set_clip_rect(outer.intersect(l.body()));
         let painter = ui.painter().clone();
         let prop = graph_lane::DRUM_PROPS[self.graph.item.min(graph_lane::drum_items(false) - 1)];
-        self.paint_grid(&painter, &l, &place, events, (color, prop), sig, cx, now);
+        self.paint_grid(&painter, &l, &place, events, (color, prop), pads, sig, cx, now);
         #[cfg(any(target_arch = "wasm32", test))]
         crate::app::live::drum_grid(
             ui,
@@ -495,7 +534,7 @@ impl DrumGridView {
         let graph = match graph_rect {
             Some(strip) => {
                 let lane = (strip, loop_beats * BEAT, prop, (color, sig));
-                self.graph_lane(ui, cx, lane, &l, &place, events, remembered)
+                self.graph_lane(ui, cx, lane, &l, &place, events, pads, remembered)
             }
             None => self.graph_drag.take().and_then(|(_, sent)| {
                 sent.then(|| hits_edit(events.to_vec(), self.sel.clone(), true))
@@ -991,12 +1030,14 @@ impl DrumGridView {
         place: &Place,
         events: &[Event],
         (color, prop): (Rgba, Prop),
+        pads: &dyn DrumPads,
         sig: TimeSig,
         cx: &UiCtx,
         now: f64,
     ) {
         let colors = &cx.theme.colors;
         let bg = colors.background.to_color32();
+        let text = colors.text.to_color32();
         let px = 1.0 / l.ppp;
         let grid = l.grid();
         let axis = place.axis;
@@ -1018,7 +1059,9 @@ impl DrumGridView {
         }
 
         // The hits, in clip order: a 1 px `background` frame, then the hit colour; a tap's new hit pops in.
-        let tints = hit_tints(colors, color, prop);
+        // USULAN (bukan port Suhina asli): the tint's base is the pad's `--sample-*` colour ([`sample_color`])
+        // where it has one, the channel colour otherwise; velocity still sets the brightness, as before. A selected
+        // hit also gets a 1 px `text` outline, as a selected step's bright edge in the drumstep proposal.
         for (i, e) in events.iter().enumerate() {
             let (Some(r), Some(value)) = (place.rect(e), prop.get(e)) else {
                 continue;
@@ -1026,10 +1069,17 @@ impl DrumGridView {
             if !r.expand(px).intersects(grid) {
                 continue;
             }
+            let pad = edit::hit(e).map_or(0, |h| h.0);
+            let base = if usize::from(pad) < pads.count() {
+                sample_color(pads.names(usize::from(pad)).0).unwrap_or(color)
+            } else {
+                color
+            };
+            let tints = hit_tints(colors, base, prop);
             let span = l.span(
                 l.row_top(),
                 l.pitch,
-                usize::from(edit::hit(e).map_or(0, |h| h.0)),
+                usize::from(pad),
             );
             let mut hit = Rect::from_x_y_ranges(
                 l.snap(r.left())..=l.snap(r.right()),
@@ -1044,6 +1094,9 @@ impl DrumGridView {
             let selected = self.sel.get(i) == Some(&true);
             painter.rect_filled(hit.expand(px), 0.0, bg);
             painter.rect_filled(hit, 0.0, hit_color(&tints, prop, value, selected));
+            if selected {
+                painter.rect_stroke(hit, 0.0, Stroke::new(px, text), StrokeKind::Inside);
+            }
         }
         // The selection box pulses over the selected hits (a marquee's catch too), with its end capsule unless a touch
         // on the hits or a quiet selection hides it.
@@ -1162,6 +1215,7 @@ impl DrumGridView {
         l: &Layout,
         place: &Place,
         events: &[Event],
+        pads: &dyn DrumPads,
         remembered: &mut Remembered,
     ) -> Option<StepAction> {
         let (m, colors) = (cx.m, &cx.theme.colors);
@@ -1208,7 +1262,14 @@ impl DrumGridView {
             );
         }
         graph_lane::drum_band(&painter, values, prop, cx);
-        let tints = hit_tints(colors, color, prop);
+        // USULAN (bukan port Suhina asli): the bars take the current row's `--sample-*` colour ([`sample_color`])
+        // as their tint's base, as the grid's hits do.
+        let base = if self.current < pads.count() {
+            sample_color(pads.names(self.current).0).unwrap_or(color)
+        } else {
+            color
+        };
+        let tints = hit_tints(colors, base, prop);
         for pass in [false, true] {
             for (e, _) in (events.iter().zip(&self.sel)).filter(|(_, s)| **s == pass) {
                 let (Some((p, start, len)), Some(v)) = (edit::hit(e), prop.get(e)) else {
