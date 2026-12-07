@@ -76,6 +76,8 @@ pub const SEND0: NodeId = 10;
 pub const SEND1: NodeId = 11;
 /// The fold triangle (Suhina's `fold` slot, 20 pt).
 pub const FOLD: NodeId = 12;
+/// The cue toggle (a headphone glyph, Suhina's `cue` button, between Solo and Arm).
+pub const CUE: NodeId = 13;
 
 // Sizes in U.
 /// The icon cell's width, which is also the collapsed column's.
@@ -221,13 +223,9 @@ pub fn parts(
     let on = if narrow { TRACK_ON_W_NARROW } else { TRACK_ON_W };
     let btn = if narrow { BTN_W_NARROW } else { BTN_W };
     let monitor_w = if tall { 32.0 } else { 24.0 };
-    let name_first = tall
-        && !narrow
-        && content.width() - FOLD_W - GAP_BTN - on - 3.0 * (btn + GAP_BTN) - pad_x - PAN_FIELD_W - 4.0
-            >= LEAST_VOLUME;
     let master = kind == RowKind::Master;
     // The buttons' total width, with the sheet's gaps: 3 pt before the track-on toggle, 2 pt before
-    // the others.
+    // the others. Cue sits between Solo and Arm, on every track but the master.
     let buttons_w = if master {
         GAP_TRACK_ON + on + GAP_BTN + btn
     } else {
@@ -235,9 +233,16 @@ pub fn parts(
             + on
             + GAP_BTN
             + btn
+            + GAP_BTN
+            + btn
             + if flags.armable { GAP_BTN + btn } else { 0.0 }
             + if flags.notes { GAP_BTN + monitor_w } else { 0.0 }
     };
+    // Name first where the volume still fits on the second line beside the buttons and the pan field.
+    let name_first = tall
+        && !narrow
+        && content.width() - (FOLD_W + GAP_BTN) - buttons_w - pad_x - PAN_FIELD_W - 4.0
+            >= LEAST_VOLUME;
     // The buttons, in order.
     let buttons = || {
         let mut items = Vec::new();
@@ -251,6 +256,7 @@ pub fn parts(
         } else {
             items.push(Node::leaf(MUTE).w(u(on)).h(u(header_row)).ml(u(GAP_TRACK_ON)));
             items.push(Node::leaf(SOLO).w(u(btn)).h(u(header_row)).ml(u(GAP_BTN)));
+            items.push(Node::leaf(CUE).w(u(btn)).h(u(header_row)).ml(u(GAP_BTN)));
             if flags.armable {
                 items.push(Node::leaf(ARM).w(u(btn)).h(u(header_row)).ml(u(GAP_BTN)));
             }
@@ -409,22 +415,57 @@ fn header_geom(height: f32) -> (f32, f32, f32, f32) {
     (header_row, field, pad_y, gap)
 }
 
-/// The fold triangle in its slot: 7 pt wide, 4 pt tall, into the header while collapsed, down while open.
-fn fold_triangle(rect: Rect, collapsed: bool) -> Vec<Pos2> {
+/// Which way the fold triangle points: down while the track's sub-content shows, right for a leaf
+/// (it has nothing to unfold), left for a folded group — Honeydew's headers stand on the left, so a
+/// folded group points into its header (Suhina's `fold`, `header.rs`, `direction = -1` for a group
+/// with the headers left).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FoldDir {
+    Down,
+    Right,
+    Left,
+}
+
+/// Suhina's headphone glyph (`headphones`): the band an arc over the top, a cup at each of its ends.
+/// Sized from the rect, so it reads at a button's 16 points.
+fn headphones(painter: &eframe::egui::Painter, rect: Rect, color: Color32) {
+    let size = rect.height().min(rect.width()) * 0.62;
+    let radius = size * 0.45;
+    let center = rect.center() + vec2(0.0, size * 0.12);
+    let band: Vec<Pos2> = (0..=12)
+        .map(|i| {
+            let angle = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
+            center + vec2(angle.cos() * radius, angle.sin() * radius)
+        })
+        .collect();
+    painter.add(Shape::line(band, Stroke::new((size * 0.13).max(1.0), color)));
+    let cup = vec2(size * 0.26, size * 0.42);
+    for side in [-1.0f32, 1.0] {
+        let at = center + vec2(side * radius, cup.y * 0.35);
+        painter.rect_filled(Rect::from_center_size(at, cup), size * 0.06, color);
+    }
+}
+
+/// The fold triangle in its slot: 7 pt wide, 4 pt tall.
+fn fold_triangle(rect: Rect, dir: FoldDir) -> Vec<Pos2> {
     let center = rect.center();
     let (wide, tall) = (7.0, 4.0);
-    if collapsed {
-        vec![
-            pos2(center.x - tall / 2.0, center.y - wide / 2.0),
-            pos2(center.x - tall / 2.0, center.y + wide / 2.0),
-            pos2(center.x + tall / 2.0, center.y),
-        ]
-    } else {
-        vec![
+    match dir {
+        FoldDir::Down => vec![
             pos2(center.x - wide / 2.0, center.y - tall / 2.0),
             pos2(center.x + wide / 2.0, center.y - tall / 2.0),
             pos2(center.x, center.y + tall / 2.0),
-        ]
+        ],
+        FoldDir::Right => vec![
+            pos2(center.x - tall / 2.0, center.y - wide / 2.0),
+            pos2(center.x - tall / 2.0, center.y + wide / 2.0),
+            pos2(center.x + tall / 2.0, center.y),
+        ],
+        FoldDir::Left => vec![
+            pos2(center.x + tall / 2.0, center.y - wide / 2.0),
+            pos2(center.x + tall / 2.0, center.y + wide / 2.0),
+            pos2(center.x - tall / 2.0, center.y),
+        ],
     }
 }
 
@@ -555,6 +596,9 @@ pub fn show(
         let peaks = meter_peaks(col.meters, row.channel);
         let name_ink = ink_on(fill, cx.theme).to_color32();
         let ch = &song.channels[row.channel];
+        // A group is a channel with lanes to fold; its fold triangle is down while its lanes show.
+        let group = ch.lanes.len() > 1;
+        let zipped = ch.zipped;
         let flags = header_flags(song, &row);
         if kind == RowKind::Sub {
             if (row.channel, row.lane) == col.current {
@@ -649,9 +693,18 @@ pub fn show(
             sub_slider(&mut ui, cx, song, row, &placed, ink, &mut out);
             continue;
         }
-        // The fold triangle in its slot: into the header while collapsed, down while open.
+        // The fold triangle in its slot: down while the track's sub-content shows, right for a leaf,
+        // left for a folded group (the headers stand on the left). A leaf is always right, even on a
+        // tall row — Suhina's screenshot shows its leaf tracks that way.
         if let Some(&(_, fold)) = placed.iter().find(|p| p.0 == FOLD) {
-            let points = fold_triangle(fold, row.collapsed);
+            let dir = if group && !zipped {
+                FoldDir::Down
+            } else if group {
+                FoldDir::Left
+            } else {
+                FoldDir::Right
+            };
+            let points = fold_triangle(fold, dir);
             let tri_ink = mix(fill, ink_on(fill, cx.theme), 0.75).to_color32();
             painter.add(Shape::convex_polygon(points, tri_ink, Stroke::NONE));
         }
@@ -797,6 +850,7 @@ fn strip(
     let params = &mut ch.params.0;
     let file = &mut ch.file;
     let zipped = ch.zipped;
+    let group = ch.lanes.len() > 1;
     for &(leaf, r) in placed {
         let id = control_id(channel, leaf);
         match leaf {
@@ -926,6 +980,26 @@ fn strip(
                     out.touch = Some((channel, touch));
                 }
             }
+            CUE => {
+                // Suhina's cue button: a headphone glyph, lit in control_selected while cueing. The
+                // toggle lives in the channel's file state like arm and monitor; the audio engine does
+                // not route it to the headphones yet.
+                let cued = file.cue;
+                let response = ui.interact(r, id, Sense::click());
+                let (fill, glyph_ink) = if cued {
+                    (c.control_selected, c.background)
+                } else if response.hovered() {
+                    (c.menu_fill, c.text_secondary)
+                } else {
+                    (c.control_fill, c.text_secondary)
+                };
+                ui.painter().rect_filled(r, 0.0, fill.to_color32());
+                headphones(ui.painter(), r, glyph_ink.to_color32());
+                if response.clicked() {
+                    file.cue = !cued;
+                    out.song_changed = true;
+                }
+            }
             ARM => {
                 // Suhina's arm button: a ring with a dot, lit in the recording colours while armed.
                 let armed = file.record_armed;
@@ -1046,14 +1120,16 @@ fn strip(
                 }
             }
             FOLD => {
-                // The fold triangle is drawn in [`show`]; the click asks for the track-menu op.
+                // The fold triangle is drawn in [`show`]; the click asks for the track-menu op: a
+                // group folds its lanes, a leaf collapses its row (Suhina's `fold` labels).
                 let response = ui.interact(r, id, Sense::click());
                 if response.clicked() {
-                    out.track_op = Some((
-                        channel,
-                        row.lane,
-                        crate::ui::track_menu::TrackOp::ToggleCollapsed,
-                    ));
+                    let op = if group {
+                        crate::ui::track_menu::TrackOp::ToggleZip
+                    } else {
+                        crate::ui::track_menu::TrackOp::ToggleCollapsed
+                    };
+                    out.track_op = Some((channel, row.lane, op));
                 }
             }
             _ => {}

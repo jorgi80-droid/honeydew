@@ -43,7 +43,8 @@ fn xs_u(placed: &[(NodeId, Rect)]) -> Vec<(NodeId, f32, f32)> {
 fn at_c_1_a_primary_row_is_two_lines_fold_and_name_then_buttons_volume_and_pan() {
     // A 13.5 U row, 2 U less the 1 px gap, at ppp 1 and 2: Suhina's Side shape, name first.
     // Line 1 (y 6.5–26.5 at ppp 1): the fold slot at 12–32, the name at 38–410.
-    // Line 2 (y 36.5–56.5): the track-on toggle at 37–67, `Solo` at 69–95, the level at 101–366, pan at 370–410.
+    // Line 2 (y 36.5–56.5): the track-on toggle at 37–67, `Solo` at 69–95, cue at 97–123, the level
+    // at 129–366, pan at 370–410.
     // The x ranges are the same at both ppps; the y lines shift by the 1 px gap's half point.
     for ppp in [1.0, 2.0] {
         let row = r(0.0, 0.0, 13.5 * U, ROW_H - 1.0 / ppp);
@@ -55,7 +56,8 @@ fn at_c_1_a_primary_row_is_two_lines_fold_and_name_then_buttons_volume_and_pan()
                 (HEADER, 38.0 / U, 410.0 / U),
                 (MUTE, 37.0 / U, 67.0 / U),
                 (SOLO, 69.0 / U, 95.0 / U),
-                (LEVEL, 101.0 / U, 366.0 / U),
+                (CUE, 97.0 / U, 123.0 / U),
+                (LEVEL, 129.0 / U, 366.0 / U),
                 (PAN, 370.0 / U, 410.0 / U),
             ],
             "ppp {ppp}"
@@ -72,8 +74,9 @@ fn at_c_1_a_primary_row_is_two_lines_fold_and_name_then_buttons_volume_and_pan()
 #[test]
 fn a_full_primary_row_has_the_automation_button_sends_and_arm_and_monitor_on_their_lines() {
     // The same row with every header control: the automation button and two send fields join line 1, the
-    // arm and monitor buttons join line 2. Line 1: fold 12–32, auto 34–60, name 66–273, sends 279–343 and
-    // 346–410. Line 2: track-on 37–67, `Solo` 69–95, arm 97–123, monitor 125–157, level 163–366, pan 370–410.
+    // cue, arm and monitor buttons join line 2. Line 1: fold 12–32, auto 34–60, name 66–273, sends
+    // 279–343 and 346–410. Line 2: track-on 37–67, `Solo` 69–95, cue 97–123, arm 125–151, monitor
+    // 153–185, level 191–366, pan 370–410.
     let flags = HeaderFlags {
         armable: true,
         notes: true,
@@ -93,9 +96,10 @@ fn a_full_primary_row_has_the_automation_button_sends_and_arm_and_monitor_on_the
             (SEND1, 346.0 / U, 410.0 / U),
             (MUTE, 37.0 / U, 67.0 / U),
             (SOLO, 69.0 / U, 95.0 / U),
-            (ARM, 97.0 / U, 123.0 / U),
-            (MONITOR, 125.0 / U, 157.0 / U),
-            (LEVEL, 163.0 / U, 366.0 / U),
+            (CUE, 97.0 / U, 123.0 / U),
+            (ARM, 125.0 / U, 151.0 / U),
+            (MONITOR, 153.0 / U, 185.0 / U),
+            (LEVEL, 191.0 / U, 366.0 / U),
             (PAN, 370.0 / U, 410.0 / U),
         ]
     );
@@ -204,6 +208,8 @@ struct Rig {
     /// Every change since the rig was made, and the last touch.
     changes: Vec<(usize, AutomationTarget, f32)>,
     touch: Option<(usize, Touch)>,
+    /// Whether any frame so far asked the app to mark the song changed.
+    song_changed: bool,
     shapes: Vec<ClippedShape>,
 }
 
@@ -219,6 +225,7 @@ impl Rig {
             meters: Vec::new(),
             changes: Vec::new(),
             touch: None,
+            song_changed: false,
             shapes: Vec::new(),
         };
         rig.frame(vec![]);
@@ -250,6 +257,7 @@ impl Rig {
         });
         self.changes.extend(out.changes);
         self.touch = out.touch.or(self.touch);
+        self.song_changed = self.song_changed || out.song_changed;
     }
 
     fn button(&mut self, pos: Pos2, pressed: bool) {
@@ -706,6 +714,67 @@ fn solo_is_a_rect_button_with_the_accent_fill_while_on_and_a_tap_toggles_param_3
     );
 }
 
+#[test]
+fn cue_is_a_headphone_button_in_control_selected_while_on_and_a_tap_toggles_it() {
+    let mut rig = Rig::new(true);
+    let cue = part(RowKind::Primary, 1, CUE, row_flags(&rig, 1));
+    let (control_selected, control_fill) = (
+        colors().control_selected.to_color32(),
+        colors().control_fill.to_color32(),
+    );
+    let fill = |rig: &Rig| {
+        (rig.rects().into_iter())
+            .find(|&(r, _)| r == cue)
+            .map(|(_, f)| f)
+            .unwrap()
+    };
+    // Off: a `controlFill` button, 26 pt wide, between `Solo` and the arm. The button is its leaf.
+    assert_eq!(cue.width(), BTN_W);
+    assert_eq!(fill(&rig), control_fill);
+    assert!(!rig.song.channels[1].file.cue);
+    rig.tap(cue.center());
+    assert!(rig.song.channels[1].file.cue);
+    assert!(rig.song_changed);
+    // On: the `controlSelected` fill. A tap turns it off again.
+    assert_eq!(fill(&rig), control_selected);
+    rig.tap(cue.center());
+    rig.frame(vec![Event::PointerMoved(pos2(1000.0, 500.0))]);
+    assert!(!rig.song.channels[1].file.cue);
+    assert_eq!(fill(&rig), control_fill);
+}
+
+#[test]
+fn the_fold_triangle_points_down_for_an_open_group_right_for_a_leaf_and_left_when_folded() {
+    let mut rig = Rig::new(true);
+    // The tip is the triangle's point nearest its slot's centre.
+    let tip = |rig: &Rig, row: usize| {
+        let slot = part(RowKind::Primary, row, FOLD, row_flags(rig, row));
+        let c = slot.center();
+        let (pts, _) = rig
+            .triangles()
+            .into_iter()
+            .find(|(pts, _)| pts.iter().all(|p| slot.expand(1.0).contains(*p)))
+            .unwrap();
+        *pts.iter()
+            .min_by(|a, b| {
+                (*a - c)
+                    .length()
+                    .partial_cmp(&(*b - c).length())
+                    .unwrap()
+            })
+            .unwrap()
+    };
+    // Row 1 is the synth, a group with its lanes out: down. Row 4 is the drums, a leaf: right.
+    let slot1 = part(RowKind::Primary, 1, FOLD, row_flags(&rig, 1));
+    assert_eq!(tip(&rig, 1), slot1.center() + vec2(0.0, 2.0));
+    let slot4 = part(RowKind::Primary, 4, FOLD, row_flags(&rig, 4));
+    assert_eq!(tip(&rig, 4), slot4.center() + vec2(2.0, 0.0));
+    // Zip the synth's lanes: a folded group, with the headers on the left, points left.
+    rig.song.channels[1].zipped = true;
+    rig.frame(vec![]);
+    let slot1 = part(RowKind::Primary, 1, FOLD, row_flags(&rig, 1));
+    assert_eq!(tip(&rig, 1), slot1.center() + vec2(-2.0, 0.0));
+}
 
 #[test]
 fn pan_and_level_follow_the_finger_one_to_one_and_a_double_tap_resets_them() {

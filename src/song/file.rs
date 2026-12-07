@@ -281,6 +281,9 @@ pub struct ChannelFileState {
     pub input_monitoring: bool,
     /// @1060.
     pub record_armed: bool,
+    /// Suhina's cue: the track plays on the headphones for preview. Live state like
+    /// `input_monitoring` and `record_armed`; the audio engine does not route it yet.
+    pub cue: bool,
     /// @1064: random for a channel the song makes (a clone gets its own); zero on the master of a new song until
     /// [`super::Song::stamp_save`] gives it one (zero loads as random).
     pub guid: [u8; 16],
@@ -361,6 +364,7 @@ impl Default for ChannelFileState {
             view: [0.0; 2],
             input_monitoring: false,
             record_armed: false,
+            cue: false,
             guid: [0; 16],
             preset_name: String::new(),
             sends: Vec::new(),
