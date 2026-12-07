@@ -2421,6 +2421,17 @@ fn paint_clip(
             waveform(&painter, clip, wave, area, axis, ink, m);
         }
     }
+    // A selected clip's outline: a 1 pt stroke inside its own edge, in the body's ink at
+    // 45 % (Suhina's paint_clip, drawn after the fades so it lies over the content).
+    // Square corners, even though the body is rounded.
+    if look.current {
+        body.rect_stroke(
+            b,
+            0.0,
+            Stroke::new(px, mix(body_color, ink, 0.45).to_color32()),
+            StrokeKind::Inside,
+        );
+    }
 }
 
 /// A clip box's name bar height: 22 pt, at most half the box less 1 pt, only when the box is at least 36 pt tall
