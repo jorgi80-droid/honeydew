@@ -2,6 +2,7 @@
 //! primary row is `moduleFill`, a sub-track row `controlFill`, each followed by the 1 px `background` gap; the current
 //! channel's rows are drawn last.
 //!
+//! - **Colour band** (the redesign, Suhina's header): a 3 px band of the channel colour down the header's left edge.
 //! - **Icon cell** (primary and master rows): the left 1.5 U at full row height. Only the current channel's is filled
 //!   with the channel colour (its fill grows with the header's press), its icon in `moduleFill`; every other icon is
 //!   in the channel colour on the row. While the column is not fully expanded the cell's right edge holds two vertical
@@ -9,7 +10,7 @@
 //! - **Expanded** (c = 1 exactly, no fade): a horizontal stack over the row: header (flex) | mute 1.5 U | `Solo` 1.5 U
 //!   | pan 2.75 U | level 6 U + a 0.25 U right margin. The master has no mute or `Solo`: `Unsolo All` takes their 3 U
 //!   (1.25 U tall at most, centred), so its pan and level line up with the others'. A sub-track row is header (flex) |
-//!   slider 8.75 U + 0.25 U. Behind the stack the row's name (8 pt, right and top, channel colour, middle-truncated
+//!   slider 8.75 U + 0.25 U. Behind the stack the row's name (8 pt, right and top, text colour, middle-truncated
 //!   keeping 5 characters).
 //! - **Collapsed** (a collapsed track's thin row, #83, at c = 1): the name, vertically centred. A primary row keeps its
 //!   mute and `Solo` in their places, mini (#100), the mute a flat pill; the name starts past them.
@@ -19,8 +20,8 @@
 //!   [`widgets::h_slider`]. A sub-track's slider shows only on an automation lane of a module param (instance ≠ 0), in
 //!   `menuFill`, bound to that param with its reset value.
 //!
-//! The armed-record dot keeps its place and takes the icon's ink (the channel colour, `moduleFill` on the current
-//! cell); the sub-tracks triangle and the current sub-track's triangle show collapsed too (they are neither controls
+//! The armed-record dot keeps its place, in the record colour (Suhina: the arm is a red ring, filled when armed);
+//! the sub-tracks triangle and the current sub-track's triangle show collapsed too (they are neither controls
 //! nor labels); the expanded meters are drawn under the level slider, the left peak on the lower bar.
 
 use eframe::egui::{Align2, Color32, Id, Rect, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -205,6 +206,13 @@ pub fn show(
             _ => c.module_fill,
         };
         painter.rect_filled(rect, 0.0, fill.to_color32());
+        // Suhina's header: a band of the track colour down the header's left edge.
+        let band_w = 3.0 / m.ppp();
+        painter.rect_filled(
+            Rect::from_x_y_ranges(rect.left()..=rect.left() + band_w, rect.y_range()),
+            0.0,
+            ink,
+        );
         let is_current = row.channel == current;
         let peaks = meter_peaks(col.meters, row.channel);
         if kind == RowKind::Sub {
@@ -228,7 +236,7 @@ pub fn show(
             draw_icon(&painter, cell, row.icon, icon_ink, scale, m);
             if col.multitrack && row.armed {
                 let (center, radius) = armed_dot(cell, m);
-                painter.circle_filled(center, radius, icon_ink);
+                painter.circle_filled(center, radius, crate::theme::RECORD_COLOR.to_color32());
             }
             let ch = &song.channels[row.channel];
             if ch.lanes.len() > 1 && ch.zipped {
@@ -258,11 +266,27 @@ pub fn show(
             if let Some(&(_, solo)) = mini.last() {
                 label.min.x = solo.right() + m.u(LABEL_INSET);
             }
-            widgets::truncated(&painter, label, Align2::RIGHT_CENTER, name, font, ink, 5);
+            widgets::truncated(
+                &painter,
+                label,
+                Align2::RIGHT_CENTER,
+                name,
+                font,
+                c.text.to_color32(),
+                5,
+            );
             strip(&mut ui, cx, song, row, &mini, ink, peaks, &mut out);
             continue;
         }
-        widgets::truncated(&painter, label, Align2::RIGHT_TOP, name, font, ink, 5);
+        widgets::truncated(
+            &painter,
+            label,
+            Align2::RIGHT_TOP,
+            name,
+            font,
+            c.text.to_color32(),
+            5,
+        );
         if kind == RowKind::Sub {
             sub_slider(&mut ui, cx, song, row, &placed, ink, &mut out);
         } else {

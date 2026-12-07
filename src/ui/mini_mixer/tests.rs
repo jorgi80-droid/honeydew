@@ -432,7 +432,7 @@ fn controls_and_labels_show_only_at_c_1() {
 }
 
 #[test]
-fn the_name_is_8_pt_right_and_top_in_the_channel_colour_with_the_kinds_default() {
+fn the_name_is_8_pt_right_and_top_in_the_text_colour_with_the_kinds_default() {
     let mut rig = Rig::new(true);
     rig.song.channels[2].name = String::new();
     rig.song.add_channel(ChannelKind::EffectTrack);
@@ -442,7 +442,7 @@ fn the_name_is_8_pt_right_and_top_in_the_channel_colour_with_the_kinds_default()
     let find = |label: &str| texts.iter().find(|t| t.0 == label).cloned().expect(label);
     // 8 pt at U = 32: floor(32·8/16) = 16 px.
     let (_, color, size, rect) = find("MiniSynth");
-    assert_eq!((color, size), (rig.ink(1), 16.0));
+    assert_eq!((color, size), (colors().text.to_color32(), 16.0));
     // Right-aligned 0.5 U from the row's right edge, its top t below the row's.
     assert!(
         (rect.right() - (13.5 * U - 0.5 * U)).abs() < 1.0,
@@ -450,7 +450,7 @@ fn the_name_is_8_pt_right_and_top_in_the_channel_colour_with_the_kinds_default()
     );
     assert!((rect.top() - (ROW_H + T)).abs() < 1e-3, "{rect:?}");
     find("MASTER");
-    assert_eq!(find("CHANNEL").1, rig.ink(2));
+    assert_eq!(find("CHANNEL").1, colors().text.to_color32());
     find("AUX");
     // A sub-track row shows its track's name.
     let label = rig.song.channels[1].lanes[1].label.clone();
@@ -803,7 +803,7 @@ fn a_module_param_track_shows_a_menu_fill_slider_bound_to_the_param() {
 }
 
 #[test]
-fn an_armed_channel_keeps_its_dot_in_the_icons_ink() {
+fn an_armed_channel_keeps_its_dot_in_the_record_colour() {
     let mut rig = Rig::new(false);
     rig.song.add_channel(ChannelKind::AudioRecord);
     rig.song.channels[3].file.record_armed = true;
@@ -815,8 +815,18 @@ fn an_armed_channel_keeps_its_dot_in_the_icons_ink() {
         .unwrap();
     assert_eq!(
         (dot.0, dot.2),
-        (cell.min + vec2(0.3 * U, 0.3 * U), rig.ink(3))
+        (
+            cell.min + vec2(0.3 * U, 0.3 * U),
+            crate::theme::RECORD_COLOR.to_color32()
+        )
     );
+}
+
+#[test]
+fn each_header_row_has_a_3_px_band_of_its_channel_colour_down_its_left_edge() {
+    let rig = Rig::new(true);
+    // Row 1 is channel 1 (MiniSynth, the current channel): the band at its left edge, a row tall less the gap.
+    assert!(rig.rects().contains(&(row(1, 3.0), rig.ink(1))));
 }
 
 #[test]
