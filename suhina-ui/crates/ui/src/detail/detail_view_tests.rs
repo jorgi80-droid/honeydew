@@ -1,0 +1,2885 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#[test]
+fn a_loop_shorter_than_a_quarter_beat_gives_bounds_that_do_not_cross() {
+    use super::{ClipEdit, loop_bounds};
+    // A loop ending at beat 0.1 (from `clip.setLoop` or an import): the start's bounds were
+    // 0 to -0.15, and the first drag panicked in `f64::clamp`.
+    let (min, max) = loop_bounds(ClipEdit::LoopStart, 0.0, 0.1);
+    assert!(min <= max, "{min} > {max}");
+    assert_eq!(0.3f64.clamp(min, max), 0.0);
+    let (min, max) = loop_bounds(ClipEdit::LoopEnd, 119_999.9, 120_000.0);
+    assert!(min <= max, "{min} > {max}");
+    assert!(max <= 120_000.0 && min <= 120_000.0, "never past the longest loop: {min} to {max}");
+    // A loop ending past the limit (an import) gives a start no further than it either.
+    assert_eq!(loop_bounds(ClipEdit::LoopStart, 0.0, 130_000.0), (0.0, 120_000.0));
+    assert_eq!(loop_bounds(ClipEdit::LoopStart, 0.0, 4.0), (0.0, 3.75));
+    assert_eq!(loop_bounds(ClipEdit::LoopEnd, 1.0, 4.0), (1.25, 120_000.0));
+}
+
+#[test]
+fn sample_name_is_in_header_once() {
+    let mut device =
+        suhina_engine::model::Device::new("Sampler", suhina_engine::model::DeviceKind::Builtin("sampler".into()));
+    assert_eq!(super::device_display_name(&device), "Sampler");
+    device.set_sample_file("samples/Piano.wav");
+    assert_eq!(super::device_display_name(&device), "Sampler \u{b7} Piano.wav");
+    device.name = "Piano".into();
+    assert_eq!(super::device_display_name(&device), "Piano");
+}
+
+use super::*;
+
+#[test]
+fn top_label_places_value_below_control_and_reserves_height() {
+    let mut parameter = GraphParameter {
+        text: String::new(),
+        default: 1.0,
+        control: suhina_device_sdk::ParameterControl::Knob,
+        unit: String::new(),
+        id: "gain".into(),
+        name: "Gain".into(),
+        min: 0.0,
+        max: 2.0,
+        value: 1.0,
+        ui: suhina_device_sdk::ParameterUi::default(),
+    };
+    parameter.ui.label_position = suhina_device_sdk::LabelPosition::Top;
+    let with_value = parameter_height(&parameter);
+    parameter.ui.show_value = false;
+    assert!(with_value > parameter_height(&parameter));
+}
+use crate::demo::demo_project;
+use suhina_engine::model::{Device, DeviceParam};
+
+#[test]
+fn a_selected_clip_shows_its_properties() {
+    let project = demo_project();
+    let beat_b = project.arrangement.lanes[0].clips[1].id;
+    assert_eq!(project.arrangement.lanes[0].track, Some(TrackId(1)));
+    let detail = build(&project, Some(TrackId(1)), Some(ClipRef::Arrangement(TrackId(1), beat_b)));
+    let Detail::Clip(info, chain) = detail else { panic!("expected the clip") };
+    assert_eq!(chain.track, TrackId(1));
+    assert_eq!((info.name.as_str(), info.start.as_str(), info.length.as_str()), ("Beat B", "17.1", "12.0"));
+    assert!(info.looping && !info.audio && !info.scene);
+    assert_eq!(info.notes, 4);
+}
+
+/// The clip column's loop, warp and mode rows ask for the clip's commands (#699).
+#[test]
+fn the_clip_column_edits_the_clip() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let project = demo_project();
+    let beat_b = project.arrangement.lanes[0].clips[1].id;
+    let Detail::Clip(mut info, chain) =
+        build(&project, Some(TrackId(1)), Some(ClipRef::Arrangement(TrackId(1), beat_b)))
+    else {
+        panic!("expected the clip")
+    };
+    assert_eq!(info.at, Some(ClipRef::Arrangement(TrackId(1), beat_b)));
+    // Shown as an audio clip, to reach the warp rows.
+    info.audio = true;
+    info.gain_db = Some(0.0);
+    let detail = Detail::Clip(info, chain);
+    // The mode is a drop-down: its menu's choice sets it.
+    for (label, choice, command, key, value) in [
+        ("Loop: On", None, "clip.setLoop", "loop", json!(false)),
+        ("Warp: Off", None, "clip.setAudio", "warp", json!(true)),
+        ("Mode: Smooth", Some("High quality"), "clip.setAudio", "mode", json!("high-quality")),
+    ] {
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        );
+        harness.get_by_label(label).click();
+        harness.run();
+        if let Some(choice) = choice {
+            harness.get_by_label(choice).click();
+            harness.run();
+        }
+        let actions = harness.state();
+        assert_eq!(actions.len(), 1, "{label}");
+        assert_eq!(actions[0].id, command);
+        assert_eq!(actions[0].params["clip"], json!(beat_b.0));
+        assert_eq!(actions[0].params[key], value, "{label}");
+    }
+    // A slot's clip is named by its track and its scene, from 1.
+    assert_eq!(
+        on_clip(ClipRef::Slot(TrackId(2), 1), json!({ "loop": true })),
+        json!({ "track": 2, "scene": 1, "loop": true })
+    );
+}
+
+/// Several arrangement clips selected: Loop turns every one of them as it turns the one shown, one
+/// `clip.setLoop` each, all with one gesture so they are one undo step.
+#[test]
+fn the_loop_switch_turns_every_selected_clip() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let project = demo_project();
+    let beat_b = project.arrangement.lanes[0].clips[1].id;
+    let Detail::Clip(mut info, chain) =
+        build(&project, Some(TrackId(1)), Some(ClipRef::Arrangement(TrackId(1), beat_b)))
+    else {
+        panic!("expected the clip")
+    };
+    info.audio = true;
+    info.gain_db = Some(0.0);
+    info.others = vec![41, 42];
+    let detail = Detail::Clip(info, chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.get_by_label("Loop: On").click();
+    harness.run();
+    let actions = harness.state();
+    let clips: Vec<serde_json::Value> =
+        actions.iter().filter(|a| a.id == "clip.setLoop").map(|a| a.params["clip"].clone()).collect();
+    assert_eq!(clips, [json!(41), json!(42), json!(beat_b.0)]);
+    assert!(actions.iter().all(|a| a.params["loop"] == json!(false)), "all of them off: {actions:?}");
+    let gesture = &actions[0].params["gesture"];
+    assert!(
+        gesture.is_string() && actions.iter().all(|a| &a.params["gesture"] == gesture),
+        "one undo step: {actions:?}"
+    );
+}
+
+/// An audio clip's column shows its start marker, and its end marker when it does not loop; a
+/// slot's clip edits its gain too (#699).
+#[test]
+fn an_audio_clips_column_shows_its_markers_and_gain() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let project = demo_project();
+    let beat_b = project.arrangement.lanes[0].clips[1].id;
+    let Detail::Clip(mut info, chain) =
+        build(&project, Some(TrackId(1)), Some(ClipRef::Arrangement(TrackId(1), beat_b)))
+    else {
+        panic!("expected the clip")
+    };
+    info.audio = true;
+    info.gain_db = Some(0.0);
+    info.markers = (1.0, 5.0);
+    info.looping = false;
+    info.loop_range = None;
+    info.at = Some(ClipRef::Slot(TrackId(1), 0));
+    let detail = Detail::Clip(info, chain);
+    let harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 500.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            show_row(ui, &detail, &[], actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    // Bars, beats and sixteenths, counted from 1.
+    harness.get_by_label("Start marker: 1.2.1");
+    harness.get_by_label("End marker: 2.2.1");
+    // The slot's gain is a control to drag, not only a value shown.
+    let gain = harness.get_by_label("Gain: 0.0 dB");
+    assert_eq!(gain.accesskit_node().role(), egui::accesskit::Role::Slider);
+}
+
+/// While the transport runs, a panel shows what its automation plays: a toggle holds each
+/// point's value, a continuous parameter moves between them (#706).
+#[test]
+fn panels_follow_automation_as_the_engine_plays_it() {
+    use suhina_engine::model::{AutomationLane, AutomationPoint};
+    let mut project = demo_project();
+    let mut utility = Device::new("Utility", DeviceKind::Builtin("utility".into()));
+    for param in ["mono", "balance"] {
+        let mut lane = AutomationLane::new(param);
+        lane.points = vec![AutomationPoint::new(0.0, 1.0), AutomationPoint::new(4.0, -1.0)].into();
+        utility.automation.push(lane);
+    }
+    project.channels[0].devices.push(utility);
+    let mut detail = build(&project, Some(TrackId(1)), None);
+    detail.follow_automation(&project, 1.0);
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let value = |id: &str| chain.devices.last().and_then(|d| d.values.iter().find(|(p, _)| p == id)).map(|v| v.1);
+    assert_eq!(value("mono"), Some(1.0), "a toggle holds its point's value");
+    assert_eq!(value("balance"), Some(0.5), "a continuous one is a quarter of the way down");
+    detail.follow_automation(&project, 5.0);
+    let Detail::Devices(chain) = &detail else { panic!("expected the chain") };
+    let value = |id: &str| chain.devices.last().and_then(|d| d.values.iter().find(|(p, _)| p == id)).map(|v| v.1);
+    assert_eq!((value("mono"), value("balance")), (Some(0.0), Some(-1.0)), "the last point, kept in range");
+}
+
+/// While a device parameter's lane is dragged, its knob shows what the line as it is dragged
+/// plays at the playhead; a drag on another track or device changes nothing (#811).
+#[test]
+fn panels_follow_a_dragged_line_at_the_playhead() {
+    use crate::arrangement::automation_lanes::{Dragged, LaneKey};
+    use suhina_engine::model::{AutomationLane, AutomationPoint};
+    let mut project = demo_project();
+    let mut utility = Device::new("Utility", DeviceKind::Builtin("utility".into()));
+    let mut lane = AutomationLane::new("balance");
+    lane.points = vec![AutomationPoint::new(0.0, 1.0), AutomationPoint::new(4.0, -1.0)].into();
+    utility.automation.push(lane);
+    project.channels[0].devices.push(utility);
+    let index = project.channels[0].devices.len() - 1;
+    let balance = |detail: &Detail| {
+        let Detail::Devices(chain) = detail else { return None };
+        chain.devices.last().and_then(|d| d.values.iter().find(|(p, _)| p == "balance")).map(|v| v.1)
+    };
+    // The first point dragged from full right down to the center: at beat 2 the line is half way
+    // from it to the second point, -0.5, where it played 0 before.
+    let points = vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(4.0, -1.0)];
+    let key = LaneKey { device: Some(index), param: "balance".into() };
+    let mut detail = build(&project, Some(TrackId(1)), None);
+    detail.follow_automation_dragged(&project, 2.0, None);
+    assert_eq!(balance(&detail), Some(0.0), "the project's line");
+    let other_track = Dragged { track: TrackId(2), key: key.clone(), points: points.clone(), at: None };
+    let mut detail = build(&project, Some(TrackId(1)), None);
+    detail.follow_automation_dragged(&project, 2.0, Some(&other_track));
+    assert_eq!(balance(&detail), Some(0.0), "another track's drag");
+    let elsewhere = LaneKey { device: Some(index + 1), param: "balance".into() };
+    let other_device = Dragged { track: TrackId(1), key: elsewhere, points: points.clone(), at: None };
+    let mut detail = build(&project, Some(TrackId(1)), None);
+    detail.follow_automation_dragged(&project, 2.0, Some(&other_device));
+    assert_eq!(balance(&detail), Some(0.0), "another device's drag");
+    let held = Dragged { track: TrackId(1), key: key.clone(), points: points.clone(), at: None };
+    let mut detail = build(&project, Some(TrackId(1)), None);
+    detail.follow_automation_dragged(&project, 2.0, Some(&held));
+    assert_eq!(balance(&detail), Some(-0.5));
+    // A range being painted: the knob shows the line at its moving edge, not at the playhead.
+    let painting = Dragged { track: TrackId(1), key, points, at: Some(4.0) };
+    let mut detail = build(&project, Some(TrackId(1)), None);
+    detail.follow_automation_dragged(&project, 2.0, Some(&painting));
+    assert_eq!(balance(&detail), Some(-1.0));
+}
+
+#[test]
+fn a_clips_start_counts_bars_through_the_time_signature_changes() {
+    // Eight bars of 4/4 (32 beats), then 3/4: beat 64 is beat 3 of bar 19, not bar 17.
+    let mut project = demo_project();
+    project.transport.time_signature_changes = vec![suhina_engine::model::TimeSignatureChange {
+        bar: 8,
+        time_signature: suhina_engine::model::TimeSignature { numerator: 3, denominator: 4 },
+    }];
+    let beat_b = project.arrangement.lanes[0].clips[1].id;
+    let detail = build(&project, Some(TrackId(1)), Some(ClipRef::Arrangement(TrackId(1), beat_b)));
+    let Detail::Clip(info, _) = detail else { panic!("expected the clip") };
+    assert_eq!(info.start, "19.3");
+}
+
+#[test]
+fn a_selected_slot_clip_shows_its_scene_loop_and_fades() {
+    let mut project = demo_project();
+    let column = project.launcher.columns.iter_mut().find(|c| c.track == TrackId(2)).expect("Bass has slots");
+    let clip = column.slots[1].clip.as_mut().expect("Bass has a clip in scene 2");
+    clip.fade_in = 1.5;
+    clip.fade_out = 0.25;
+    let content = clip.content;
+    let name = project.content(content).map(|c| c.name.clone()).unwrap_or_default();
+    let Detail::Clip(info, chain) = build(&project, None, Some(ClipRef::Slot(TrackId(2), 1))) else {
+        panic!("expected the slot's clip")
+    };
+    assert_eq!(chain.track, TrackId(2));
+    assert_eq!((info.name, info.start.as_str(), info.scene), (name, "2", true));
+    assert_eq!(info.fades, (1.5, 0.25));
+    // An empty slot, a scene past the last, or a track without slots shows the track, or nothing.
+    let Detail::Devices(chain) = build(&project, Some(TrackId(3)), Some(ClipRef::Slot(TrackId(3), 0))) else {
+        panic!("an empty slot shows the track")
+    };
+    assert_eq!(chain.track, TrackId(3));
+    assert_eq!(build(&project, None, Some(ClipRef::Slot(TrackId(2), 99))), Detail::Nothing);
+    assert_eq!(build(&project, None, Some(ClipRef::Slot(TrackId(10), 0))), Detail::Nothing);
+}
+
+/// The clip host (the plug-in that edits a track's clips) is not in the chain's devices but is
+/// its host, so the clip editor finds it (#990).
+#[test]
+fn a_clip_host_is_the_chains_host_not_one_of_its_devices() {
+    let mut project = demo_project();
+    project.channels[0]
+        .devices
+        .insert(0, Device { clip_host: true, ..Device::new("Melodyne", DeviceKind::Builtin("utility".into())) });
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    assert_eq!(chain.devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Utility"]);
+    let host = chain.host.as_ref().expect("the clip host");
+    assert_eq!((host.name.as_str(), host.index), ("Melodyne", 0));
+}
+
+#[test]
+fn a_selected_track_shows_its_devices() {
+    let mut project = demo_project();
+    project.channels[0].devices.push(Device {
+        enabled: false,
+        params: vec![DeviceParam::new("gain", -3.5)],
+        ..Device::new("Utility", DeviceKind::Builtin("utility".into()))
+    });
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    assert_eq!(chain.devices.len(), 1);
+    assert_eq!(chain.devices[0].params, [("gain".to_string(), "-3.5".to_string())]);
+    assert!(!chain.devices[0].enabled);
+    // A clip on the track shows the same chain beside its properties.
+    let first = project.arrangement.lanes.iter().find(|l| l.track == Some(TrackId(1))).unwrap().clips[0].id;
+    let Detail::Clip(_, with_clip) = build(&project, None, Some(ClipRef::Arrangement(TrackId(1), first))) else {
+        panic!()
+    };
+    assert_eq!(with_clip, chain);
+    assert_eq!(build(&project, None, None), Detail::Nothing);
+}
+
+#[test]
+fn a_built_ins_generated_list_fits_the_compact_panel() {
+    let mut project = demo_project();
+    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    for device in &chain.devices {
+        let graph = device.graph.as_ref().unwrap_or_else(|| panic!("{} has a panel", device.name));
+        assert!(graph.canvas.is_none() && graph.nodes.is_empty(), "the generated list, no graph");
+        let height = panel_height(device, None);
+        assert!(height <= ROW + PAD * 2.0 + COMPACT_HEIGHT, "{}: {height}", device.name);
+    }
+    // Utility's thirteen parameters do not fit one column: the rest continue in a second one to
+    // its right, every cell inside the standard height, so the panel widens and never scrolls.
+    let utility = &chain.devices[0];
+    let graph = utility.graph.as_ref().unwrap();
+    let cells = parameter_layout(&graph.parameters, COMPACT_WIDTH, list_height(utility, graph), &[]);
+    assert!(cells.iter().all(|c| c.bottom() <= COMPACT_HEIGHT + 0.5), "{cells:?}");
+    assert_eq!(cells.first().unwrap().left(), 0.0);
+    assert_eq!(cells.last().unwrap().left(), COMPACT_WIDTH);
+    assert_eq!(STACK_WIDTH, 272.0);
+}
+
+#[test]
+fn a_stacked_generated_list_keeps_its_width_in_any_column() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let detail = Detail::Devices(chain);
+    // A narrow column, the default one and a wide one: Gain's slider is in the same place
+    // each time, its row 260 px wide, scrolled past the narrow column's edge, not squeezed.
+    let gain = |column: f32| {
+        let mut harness =
+            Harness::builder().allow_missing_glyphs().with_size(egui::vec2(column, 220.0)).build_ui(|ui| {
+                show_stack(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+            });
+        harness.run();
+        harness.get_by_label("Gain").rect()
+    };
+    let default = gain(STACK_WIDTH);
+    assert!(default.right() <= PAD + COMPACT_WIDTH && default.right() > STACK_WIDTH / 2.0, "{default:?}");
+    assert_eq!(gain(200.0), default, "a narrow column scrolls the list");
+    assert_eq!(gain(600.0), default, "a wide column leaves it 260 px wide");
+}
+
+#[test]
+fn an_audio_effect_shows_its_label_and_only_visible_nodes() {
+    let mut graph =
+        suhina_device_sdk::DeviceGraph::new("org.example.gain", "Example Gain", suhina_device_sdk::DeviceRole::Effect);
+    graph.parameters.push(suhina_device_sdk::Parameter::new("gain", "Gain", (0.0, 2.0), 1.0));
+    graph.nodes = vec![
+        suhina_device_sdk::Node::audio_input("in"),
+        suhina_device_sdk::Node::gain("gain", "gain"),
+        suhina_device_sdk::Node::audio_output("out"),
+    ];
+    graph.nodes[0].visible = false;
+    graph.nodes[2].visible = false;
+    graph.connections =
+        vec![suhina_device_sdk::Connection::new("in", "gain"), suhina_device_sdk::Connection::new("gain", "out")];
+    let mut project = demo_project();
+    project.channels[0].devices.push(Device {
+        state: graph.to_sd().ok().map(String::into_bytes).map(Into::into),
+        ..Device::new("Example Gain", DeviceKind::Sd)
+    });
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    assert_eq!(chain.devices[0].kind, "AudioEffect");
+    assert_eq!(chain.devices[0].graph.as_ref().map(|graph| graph.nodes.as_slice()), Some(["Gain".into()].as_slice()));
+    assert_eq!(chain.devices[0].graph.as_ref().map(|graph| graph.parameters.len()), Some(1));
+}
+
+#[test]
+fn every_sdk_control_renders_in_a_scrollable_device_panel() {
+    use suhina_device_sdk::{Connection, DeviceGraph, DeviceRole, Node, Parameter, ParameterControl::*};
+    for control in [Slider, LogSlider, Integer, Toggle, Knob, LogKnob, Number, VerticalSlider, Button, Choice, Radio] {
+        let mut graph = DeviceGraph::new("org.test.ui", "UI", DeviceRole::Effect);
+        let mut p = Parameter::new("gain", "Gain", (0.0, 2.0), 1.0);
+        p.control = control;
+        if matches!(control, LogSlider | LogKnob) {
+            p.min = 0.01;
+        }
+        if matches!(control, Toggle | Button) {
+            p.max = 1.0;
+        }
+        if matches!(control, Choice | Radio) {
+            p.ui.options = vec!["Off".into(), "Unity".into(), "Boost".into()];
+        }
+        p.ui.size = Some([240.0, 140.0]);
+        p.ui.position = Some([180.0, 40.0]);
+        p.ui.font_size = 16.0;
+        p.ui.monospace = true;
+        p.ui.shape = suhina_device_sdk::ControlShape::Square;
+        p.ui.label_position = suhina_device_sdk::LabelPosition::Top;
+        if matches!(control, Knob | LogKnob) {
+            p.ui.size = Some([40.0, 40.0]);
+            p.ui.font_size = 12.0;
+            p.ui.label_position = suhina_device_sdk::LabelPosition::Hidden;
+            p.ui.show_value = false;
+        }
+        graph.parameters.push(p);
+        graph.nodes = vec![Node::audio_input("in"), Node::gain("gain", "gain"), Node::audio_output("out")];
+        graph.connections = vec![Connection::new("in", "gain"), Connection::new("gain", "out")];
+        let mut project = demo_project();
+        project.channels[0].devices.push(Device {
+            state: Some(graph.to_sd().unwrap().into_bytes().into()),
+            ..Device::new("UI", DeviceKind::Sd)
+        });
+        let detail = build(&project, Some(TrackId(1)), None);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            show_stack(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+        });
+        assert!(!output.shapes.is_empty(), "{control:?}");
+        output.textures_delta.clear();
+    }
+}
+
+#[test]
+fn authored_control_positions_and_auto_flow_have_the_expected_extent() {
+    use suhina_device_sdk::{ParameterControl, ParameterUi};
+    let mut p = GraphParameter {
+        text: String::new(),
+        default: 1.0,
+        control: ParameterControl::Knob,
+        unit: String::new(),
+        id: "gain".into(),
+        name: "Gain".into(),
+        min: 0.0,
+        max: 2.0,
+        value: 1.0,
+        ui: ParameterUi::default(),
+    };
+    p.ui.size = Some([240.0, 120.0]);
+    p.ui.position = Some([300.0, 10.0]);
+    let mut next = p.clone();
+    next.ui.position = None;
+    next.ui.size = Some([200.0, 60.0]);
+    let cells = parameter_layout(&[p, next.clone()], 320.0, f32::INFINITY, &[]);
+    assert_eq!(cells[0].min, Pos2::new(300.0, 10.0));
+    assert_eq!(cells[0].max, Pos2::new(540.0, 130.0));
+    assert_eq!(cells[1].min, Pos2::new(0.0, 130.0));
+    assert_eq!(cells[1].max, Pos2::new(200.0, 190.0));
+    // A cell placed in the second column, listed first: the list continues under it there.
+    let mut placed = next.clone();
+    placed.ui.position = Some([320.0, 0.0]);
+    let auto = |id: &str| GraphParameter {
+        id: id.into(),
+        ui: ParameterUi { size: Some([200.0, 60.0]), ..ParameterUi::default() },
+        ..next.clone()
+    };
+    let cells = parameter_layout(&[placed, auto("a"), auto("b"), auto("c")], 320.0, 130.0, &[]);
+    assert_eq!(cells[1].min, Pos2::new(0.0, 0.0));
+    assert_eq!(cells[2].min, Pos2::new(0.0, 60.0));
+    assert_eq!(cells[3].min, Pos2::new(320.0, 60.0), "{cells:?}");
+    // A second column as tall as the limit too: the list goes on to the first with room.
+    let mut tall = next.clone();
+    tall.ui.position = Some([320.0, 0.0]);
+    tall.ui.size = Some([200.0, 130.0]);
+    let cells = parameter_layout(&[tall, auto("a"), auto("b"), auto("c")], 320.0, 130.0, &[]);
+    assert_eq!(cells[3].min, Pos2::new(640.0, 0.0), "{cells:?}");
+    // A cell wider than its column keeps the next column clear of it.
+    let mut wide = auto("w");
+    wide.ui.size = Some([400.0, 100.0]);
+    let cells = parameter_layout(&[wide, auto("a")], 320.0, 130.0, &[]);
+    assert_eq!(cells[1].min, Pos2::new(400.0, 0.0), "{cells:?}");
+}
+
+#[test]
+#[ignore = "needs a GPU adapter; run with --ignored"]
+fn render_the_authored_control_gallery() {
+    let graph = styled_gallery::build().unwrap();
+    for parameter in &graph.parameters {
+        assert_eq!(parameter.ui.position.map(|position| position[1]), Some(0.0));
+        assert_eq!(parameter.ui.label_position, suhina_device_sdk::LabelPosition::Top);
+    }
+    let mut project = demo_project();
+    project.channels[0].devices.push(Device {
+        state: Some(graph.to_sd().unwrap().into_bytes().into()),
+        ..Device::new(graph.name.clone(), DeviceKind::Sd)
+    });
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .allow_missing_glyphs()
+        .with_size((1180.0, 180.0))
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_ui(|ui| {
+            show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+        });
+    theme::install(&harness.ctx);
+    harness.run();
+    let image = harness.render().unwrap();
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-snapshots");
+    std::fs::create_dir_all(&output).unwrap();
+    image.save(output.join("sdk-controls.png")).unwrap();
+}
+
+#[test]
+#[ignore = "needs a GPU adapter; run with --ignored"]
+fn render_sdk_example_with_stock_controls() {
+    let graph = custom_panel::build().unwrap();
+    let mut project = demo_project();
+    project.channels[0].devices.push(Device {
+        state: Some(graph.to_sd().unwrap().into_bytes().into()),
+        ..Device::new(graph.name.clone(), DeviceKind::Sd)
+    });
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .allow_missing_glyphs()
+        .with_size((660.0, 340.0))
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_ui(|ui| {
+            show_stack(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+        });
+    theme::install(&harness.ctx);
+    harness.run();
+    let image = harness.render().unwrap();
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-snapshots");
+    std::fs::create_dir_all(&output).unwrap();
+    image.save(output.join("sdk-example-controls.png")).unwrap();
+}
+
+#[test]
+#[ignore = "needs a GPU adapter; run with --ignored"]
+fn render_sdk_example_in_a_narrow_panel() {
+    let graph = custom_panel::build().unwrap();
+    let mut project = demo_project();
+    project.channels[0].devices.push(Device {
+        state: Some(graph.to_sd().unwrap().into_bytes().into()),
+        ..Device::new(graph.name.clone(), DeviceKind::Sd)
+    });
+    let detail = build(&project, Some(TrackId(1)), None);
+    if let Detail::Devices(chain) = &detail {
+        assert_eq!(sdk_viewport(&chain.devices[0]), None);
+    } else {
+        panic!("expected device chain");
+    }
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .allow_missing_glyphs()
+        .with_size((660.0, 340.0))
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_ui(|ui| {
+            show_stack(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+        });
+    theme::install(&harness.ctx);
+    harness.run();
+    let image = harness.render().unwrap();
+    let output = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-snapshots");
+    std::fs::create_dir_all(&output).unwrap();
+    image.save(output.join("sdk-example-narrow.png")).unwrap();
+}
+
+fn report(status: PluginStatus, editor_open: bool) -> PluginReport {
+    PluginReport {
+        status,
+        plugin: Some(("Verb".into(), "Vendor".into(), "same")),
+        instrument: false,
+        latency: 0,
+        editor_open,
+        editor_embedded: None,
+        blocks: 0,
+        late_blocks: 0,
+        longest_us: 0,
+        no_time: 0,
+        longest_process_us: 0,
+        average_process_us: 0,
+        state_refused: None,
+        ara: false,
+        params: None,
+    }
+}
+
+fn param(id: u32, name: &str, steps: u32, value: f64) -> suhina_plugins::ParamInfo {
+    suhina_plugins::ParamInfo {
+        id,
+        name: name.into(),
+        group: String::new(),
+        min: 0.0,
+        max: 1.0,
+        default: 0.0,
+        value,
+        text: format!("{name} at {value}"),
+        steps,
+        list: false,
+        automatable: true,
+        read_only: false,
+        hidden: false,
+    }
+}
+
+/// A running plug-in that listed a mix, a bypass switch, a hidden and a read-only one.
+fn listing(status: PluginStatus) -> PluginReport {
+    let hidden = suhina_plugins::ParamInfo { hidden: true, ..param(3, "Secret", 0, 0.0) };
+    let meter = suhina_plugins::ParamInfo { read_only: true, ..param(4, "Meter", 0, 0.0) };
+    let list = vec![param(1, "Mix", 0, 0.5), param(2, "Bypass", 1, 0.0), hidden, meter];
+    PluginReport { params: Some(list.into()), ..report(status, false) }
+}
+
+#[test]
+fn a_running_plug_in_shows_the_parameters_it_lists_as_a_generated_list() {
+    let mut project = with_plugin();
+    // A value the project keeps wins over the one the plug-in listed, without its text.
+    project.channels[0].devices[0].params.push(suhina_engine::model::DeviceParam::new("1", 0.25));
+    let graph = |status: PluginStatus| {
+        let Detail::Devices(chain) = build_with(
+            &project,
+            Some(TrackId(1)),
+            None,
+            &mut |_, _| Some(listing(status.clone())),
+            crate::detail::device_widgets::Lists::default(),
+        ) else {
+            panic!()
+        };
+        chain.devices[0].graph.clone()
+    };
+    let running = graph(PluginStatus::Running).unwrap();
+    let shown: Vec<_> = running.parameters.iter().map(|p| (p.id.as_str(), p.name.as_str(), p.control)).collect();
+    assert_eq!(
+        shown,
+        [
+            ("1", "Mix", suhina_device_sdk::ParameterControl::Slider),
+            ("2", "Bypass", suhina_device_sdk::ParameterControl::Toggle)
+        ],
+        "hidden and read-only ones are left out"
+    );
+    assert_eq!((running.parameters[0].value, running.parameters[0].text.as_str()), (0.25, ""));
+    assert_eq!(running.parameters[1].text, "Bypass at 0");
+    assert!(running.canvas.is_none() && running.expanded.is_none());
+    // A plug-in that does not run has no controls to send to.
+    assert_eq!(graph(PluginStatus::Crashed("gone".into())), None);
+}
+
+/// While automation plays, a plug-in's list shows the automated value, kept in range, and
+/// drops the text the plug-in gave for the value it listed.
+#[test]
+fn automation_replaces_a_plug_ins_listed_text_with_the_value_it_plays() {
+    use suhina_engine::model::{AutomationLane, AutomationPoint};
+    let mut project = with_plugin();
+    let point = |beat, value| AutomationPoint { beat, value, curve: Default::default() };
+    project.channels[0].devices[0].automation = vec![
+        AutomationLane { param: "1".into(), points: vec![point(0.0, 0.75), point(8.0, 0.75)].into(), enabled: true },
+        AutomationLane { param: "2".into(), points: vec![point(0.0, 3.0), point(8.0, 3.0)].into(), enabled: true },
+    ];
+    let mut detail = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    );
+    detail.follow_automation(&project, 4.0);
+    let Detail::Devices(chain) = detail else { panic!() };
+    let graph = chain.devices[0].graph.as_ref().unwrap();
+    let shown: Vec<_> = graph.parameters.iter().map(|p| (p.value, p.text.as_str())).collect();
+    assert_eq!(shown, [(0.75, ""), (1.0, "")]);
+    assert_eq!(value_text(&graph.parameters[0], 0.75), "0.75");
+}
+
+/// A plug-in parameter whose played value is the one the panel already shows, without a text
+/// (the project keeps a value the plug-in did not list), still takes the plug-in's text for it, or
+/// asks for it; a listed text for the value played stays (#1482).
+#[test]
+fn an_unmoved_automated_value_still_takes_the_plug_ins_text() {
+    use suhina_engine::model::{AutomationLane, AutomationPoint};
+    let mut project = with_plugin();
+    let point = |beat, value| AutomationPoint { beat, value, curve: Default::default() };
+    let flat = |param: &str, value: f64| AutomationLane {
+        param: param.into(),
+        points: vec![point(0.0, value), point(8.0, value)].into(),
+        enabled: true,
+    };
+    // Mix keeps 0.25 in the project (listed at 0.5 with its text); Bypass plays what it listed.
+    project.channels[0].devices[0].params.push(suhina_engine::model::DeviceParam::new("1", 0.25));
+    project.channels[0].devices[0].automation = vec![flat("1", 0.25), flat("2", 0.0)];
+    let build = || {
+        build_with(
+            &project,
+            Some(TrackId(1)),
+            None,
+            &mut |_, _| Some(listing(PluginStatus::Running)),
+            crate::detail::device_widgets::Lists::default(),
+        )
+    };
+    let texts = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let text_of = |detail: &Detail, id: &str| {
+        let Detail::Devices(chain) = detail else { panic!() };
+        let graph = chain.devices[0].graph.as_ref().unwrap();
+        graph.parameters.iter().find(|p| p.id == id).map(|p| (p.value, p.text.clone())).unwrap()
+    };
+    // Not named yet: the number, and asked about.
+    let mut detail = build();
+    assert_eq!(text_of(&detail, "1"), (0.25, String::new()), "the value kept, without a text");
+    let wanted = detail.follow_automation_texts(&project, 4.0, None, &mut |_, _| Some(std::sync::Arc::clone(&texts)));
+    assert_eq!(wanted, [(TrackId(1), vec![0], 1, 0.25)]);
+    assert_eq!(text_of(&detail, "2"), (0.0, "Bypass at 0".to_string()), "the listed text stays");
+    // Named: its text, and nothing more to ask.
+    texts.lock().unwrap().insert((1, 0.25f64.to_bits()), "-12.0 dB".to_string());
+    let mut detail = build();
+    let wanted = detail.follow_automation_texts(&project, 4.0, None, &mut |_, _| Some(std::sync::Arc::clone(&texts)));
+    assert!(wanted.is_empty(), "{wanted:?}");
+    assert_eq!(text_of(&detail, "1"), (0.25, "-12.0 dB".to_string()));
+}
+
+/// With the plug-in's own texts at hand, an automated parameter shows the plug-in's text for the
+/// value it plays, and a value it has not named yet shows the number and is given back to be
+/// asked about, on the step the plug-in plays; a knob listed with steps moves along the line,
+/// and only a list of choices holds its value until the next point (#1482).
+#[test]
+fn automation_shows_a_plug_ins_own_text_for_the_value_it_plays() {
+    use suhina_engine::model::{AutomationLane, AutomationPoint};
+    let mut project = with_plugin();
+    let point = |beat, value| AutomationPoint { beat, value, curve: Default::default() };
+    let lane = |param: &str| AutomationLane {
+        param: param.into(),
+        points: vec![point(0.0, 0.0), point(8.0, 1.0)].into(),
+        enabled: true,
+    };
+    project.channels[0].devices[0].automation = vec![lane("1"), lane("5"), lane("6")];
+    let knob = suhina_plugins::ParamInfo { steps: 1024, ..param(5, "Cutoff", 0, 1.0) };
+    let choice = suhina_plugins::ParamInfo { steps: 3, list: true, ..param(6, "Shape", 0, 0.0) };
+    let report = || {
+        let mut report = listing(PluginStatus::Running);
+        let mut list = report.params.as_deref().unwrap_or_default().to_vec();
+        list.extend([knob.clone(), choice.clone()]);
+        report.params = Some(list.into());
+        report
+    };
+    let mut detail = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report()),
+        crate::detail::device_widgets::Lists::default(),
+    );
+    let mut known = std::collections::HashMap::new();
+    known.insert((1, 0.25f64.to_bits()), "-12.0 dB".to_string());
+    let texts = std::sync::Arc::new(std::sync::Mutex::new(known));
+    let mut looked_up = Vec::new();
+    let wanted = detail.follow_automation_texts(&project, 2.0, None, &mut |track, path| {
+        looked_up.push((track, path.to_vec()));
+        Some(std::sync::Arc::clone(&texts))
+    });
+    assert_eq!(looked_up, [(TrackId(1), vec![0])], "looked up once for the device");
+    let Detail::Devices(chain) = &detail else { panic!() };
+    let graph = chain.devices[0].graph.as_ref().unwrap();
+    let shown = |id: &str| graph.parameters.iter().find(|p| p.id == id).map(|p| (p.value, p.text.clone())).unwrap();
+    assert_eq!(shown("1"), (0.25, "-12.0 dB".to_string()), "the plug-in's text for the value played");
+    assert_eq!(shown("5"), (0.25, String::new()), "a quarter of the way along the line, not held at 0");
+    assert_eq!(shown("6"), (0.0, "Shape at 0".to_string()), "a list of choices holds the value it listed");
+    assert_eq!(wanted, [(TrackId(1), vec![0], 5, 0.25)], "the knob's value is asked about");
+    // Between two steps, the knob plays and is asked about on the nearest one.
+    let step = |beat: f64| ((beat / 8.0) * 1024.0).round() / 1024.0;
+    let wanted = detail.follow_automation_texts(&project, 2.01, None, &mut |_, _| Some(std::sync::Arc::clone(&texts)));
+    assert!(wanted.contains(&(TrackId(1), vec![0], 5, step(2.01))), "{wanted:?}");
+    // A value the plug-in named with an empty text shows the number and is not asked about again.
+    texts.lock().unwrap().insert((5, step(2.02).to_bits()), String::new());
+    let wanted = detail.follow_automation_texts(&project, 2.02, None, &mut |_, _| Some(std::sync::Arc::clone(&texts)));
+    assert!(!wanted.iter().any(|(_, _, id, _)| *id == 5), "{wanted:?}");
+    let Detail::Devices(chain) = &detail else { panic!() };
+    let knob = chain.devices[0].graph.as_ref().unwrap().parameters.iter().find(|p| p.id == "5").unwrap();
+    assert_eq!((knob.value, knob.text.as_str()), (step(2.02), ""));
+}
+
+/// A panel showing what automation plays sends nothing by itself, also where the value
+/// falls between the control's steps or decimals: egui's slider rounds the value it draws,
+/// and that rounding was sent as a change, which turned the lane off as soon as playback
+/// reached it (reported on Discord).
+#[test]
+fn a_followed_value_between_steps_is_not_sent_as_an_edit() {
+    use egui_kittest::Harness;
+    use suhina_engine::model::{AutomationLane, AutomationPoint};
+    let mut project = demo_project();
+    let mut utility = Device::new("Utility", DeviceKind::Builtin("utility".into()));
+    for param in ["mono", "balance", "gain", "width"] {
+        let mut lane = AutomationLane::new(param);
+        lane.points = vec![AutomationPoint::new(0.0, 0.0), AutomationPoint::new(4.0, 1.0)].into();
+        utility.automation.push(lane);
+    }
+    project.channels[0].devices.push(utility);
+    let mut detail = build(&project, Some(TrackId(1)), None);
+    detail.follow_automation(&project, 1.234_567);
+    for stacked in [false, true] {
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(900.0, 400.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                let mut places = Vec::new();
+                if stacked {
+                    show_stack(ui, &detail, &[], actions, &mut places);
+                } else {
+                    show_row(ui, &detail, &[], actions, &mut places);
+                }
+            },
+            Vec::new(),
+        );
+        harness.run_steps(3);
+        let set: Vec<_> = harness.state().iter().filter(|a| a.id == "device.setParam").collect();
+        assert!(set.is_empty(), "stacked {stacked}: {set:?}");
+    }
+}
+
+#[test]
+fn a_plug_ins_generated_list_sets_its_parameters_by_id() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let project = with_plugin();
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(listing(PluginStatus::Running)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let detail = Detail::Devices(chain);
+    for stacked in [false, true] {
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 220.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                let mut places = Vec::new();
+                if stacked {
+                    show_stack(ui, &detail, &[], actions, &mut places);
+                } else {
+                    show_row(ui, &detail, &[], actions, &mut places);
+                }
+            },
+            Vec::new(),
+        );
+        harness.get_by_label("Bypass").click();
+        harness.run();
+        let actions = harness.state();
+        let set: Vec<_> = actions.iter().filter(|a| a.id == "device.setParam").collect();
+        assert_eq!(set.len(), 1, "stacked {stacked}: {actions:?}");
+        assert_eq!((&set[0].params["param"], &set[0].params["value"]), (&json!("2"), &json!(1.0)));
+        assert!(harness.query_by_label("Open editor Verb").is_some(), "the editor button stays");
+    }
+}
+
+/// A plug-in's button is painted in its panel's scope, in a row and stacked: a panel that hides
+/// its overflow cuts it at its padding box, as it does the rest of what it holds (#1336).
+#[test]
+fn a_plug_in_s_button_is_cut_by_its_panel_s_overflow() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let project = with_plugin();
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report(PluginStatus::Running, false)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let detail = Detail::Devices(chain);
+    crate::kit::native_css::set_user_sheet(Some("device { overflow: hidden; border-width: 3px; }".into()));
+    for stacked in [false, true] {
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 260.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                let _frame = crate::kit::native_css::frame(ui);
+                let _window = crate::kit::element::WINDOW.enter();
+                let mut places = Vec::new();
+                if stacked {
+                    show_stack(ui, &detail, &[], actions, &mut places);
+                } else {
+                    show_row(ui, &detail, &[], actions, &mut places);
+                }
+            },
+            Vec::new(),
+        );
+        harness.run_steps(3);
+        let button = harness.get_by_label("Open editor Verb").rect();
+        let panel = harness.get_by_label("Device Verb").rect().shrink(3.0);
+        let clips: Vec<_> = harness
+            .output()
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect == button))
+            .map(|s| s.clip_rect)
+            .collect();
+        assert!(!clips.is_empty(), "stacked {stacked}: the button is painted");
+        assert!(
+            clips.iter().all(|clip| panel.contains_rect(*clip)),
+            "stacked {stacked}: cut at the panel's padding box {panel:?}: {clips:?}"
+        );
+    }
+    crate::kit::native_css::set_user_sheet(None);
+}
+
+/// A selected device's outline runs along its panel's edge, round its border box, as it did
+/// before panels had padding, and a panel that hides its overflow does not cut it (#1336).
+#[test]
+fn a_selected_device_s_outline_runs_along_its_panel_s_edge() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let project = with_plugin();
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report(PluginStatus::Running, false)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let at = chain.devices.iter().find(|d| d.name == "Verb").map(|d| d.at.clone()).expect("the plug-in");
+    let selected = [(TrackId(1), at)];
+    let detail = Detail::Devices(chain);
+    crate::kit::native_css::set_user_sheet(Some(
+        "device { padding: 10px; border-width: 2px; overflow: hidden; }".into(),
+    ));
+    for stacked in [false, true] {
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 300.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                let _frame = crate::kit::native_css::frame(ui);
+                let _window = crate::kit::element::WINDOW.enter();
+                let mut places = Vec::new();
+                if stacked {
+                    show_stack(ui, &detail, &selected, actions, &mut places);
+                } else {
+                    show_row(ui, &detail, &selected, actions, &mut places);
+                }
+            },
+            Vec::new(),
+        );
+        harness.run_steps(3);
+        let panel = harness.get_by_label("Device Verb").rect();
+        let outline = harness.output().shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Rect(r)
+                if r.stroke.color == crate::kit::theme::studio("selection") && r.stroke.width > 0.0 =>
+            {
+                Some((r.rect, s.clip_rect))
+            }
+            _ => None,
+        });
+        let (rect, clip) = outline.unwrap_or_else(|| panic!("stacked {stacked}: the selected device's outline"));
+        assert_eq!(rect, panel, "stacked {stacked}: along the panel's edge");
+        assert!(clip.contains_rect(panel), "stacked {stacked}: not cut at the padding box: {clip:?}");
+    }
+    crate::kit::native_css::set_user_sheet(None);
+}
+
+/// A device group's panel lays out inside its `device` border and padding, in a row and stacked,
+/// as a device's panel does: its header and its rows sit in its content box, the panel grows by
+/// them, and its selection outline still runs along its edge (#1477).
+#[test]
+fn a_group_s_panel_lays_out_inside_its_border_and_padding() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use suhina_engine::model::{Branch, Channel, ChannelId, Device, DeviceGroup, Track};
+    let mut project = Project::default();
+    project.tracks.push(Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "T") });
+    let mut channel = Channel::new(ChannelId(1), "T");
+    channel.devices = vec![Device::group("G", DeviceGroup::with_branches(vec![Branch::new("B")]))];
+    project.channels.push(channel);
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!("the track's devices") };
+    let selected = [(TrackId(1), chain.devices[0].at.clone())];
+    let detail = Detail::Devices(chain);
+    let panel_of = |sheet: Option<&str>, stacked: bool| {
+        crate::kit::native_css::set_user_sheet(sheet.map(Into::into));
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 300.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                let _frame = crate::kit::native_css::frame(ui);
+                let _window = crate::kit::element::WINDOW.enter();
+                let mut places = Vec::new();
+                if stacked {
+                    show_stack(ui, &detail, &selected, actions, &mut places);
+                } else {
+                    show_row(ui, &detail, &selected, actions, &mut places);
+                }
+            },
+            Vec::new(),
+        );
+        harness.run_steps(3);
+        let panel = harness.get_by_label("Device G").rect();
+        let inner: Vec<Rect> = ["Bypass G", "Remove G", "Show branch B", "Add a branch to G"]
+            .into_iter()
+            .map(|label| harness.get_by_label(label).rect())
+            .collect();
+        let outline = harness.output().shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Rect(r)
+                if r.stroke.color == crate::kit::theme::studio("selection") && r.stroke.width > 0.0 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        });
+        crate::kit::native_css::set_user_sheet(None);
+        (panel, inner, outline)
+    };
+    for stacked in [false, true] {
+        let (plain, plain_inner, _) = panel_of(None, stacked);
+        let (panel, inner, outline) =
+            panel_of(Some("device[kind=\"group\"] { padding: 10px; border-width: 2px; }"), stacked);
+        let content = panel.shrink(12.0);
+        for rect in &inner {
+            assert!(content.contains_rect(*rect), "stacked {stacked}: {rect:?} inside the content box {content:?}");
+        }
+        // The header's switch and the last row move in by the border and padding.
+        assert_eq!(inner[0].min - plain_inner[0].min, Vec2::splat(12.0), "stacked {stacked}: the switch");
+        assert_eq!(inner[3].left() - plain_inner[3].left(), 12.0, "stacked {stacked}: + Branch");
+        // The panel grows by them: taller stacked, wider in a row (where the row's height is the
+        // tallest panel's or the row's own).
+        if stacked {
+            assert_eq!(panel.height() - plain.height(), 24.0, "stacked: taller by the insets");
+        } else {
+            assert_eq!(panel.width() - plain.width(), 24.0, "row: wider by the insets");
+            assert!(panel.height() >= inner[3].bottom() - panel.top() + 12.0, "row: room for the last row");
+        }
+        assert_eq!(outline, Some(panel), "stacked {stacked}: the outline runs along the panel's edge");
+    }
+}
+
+fn with_plugin() -> Project {
+    let mut project = demo_project();
+    project.channels[0]
+        .devices
+        .push(Device { state: Some(vec![1, 2].into()), ..Device::new("Verb", DeviceKind::Vst3 { id: "ABC".into() }) });
+    project
+}
+
+#[test]
+fn a_plug_in_shows_where_it_stands_and_what_its_button_does() {
+    let project = with_plugin();
+    let shown = |status: Option<PluginStatus>, open: bool| {
+        let Detail::Devices(chain) = build_with(
+            &project,
+            Some(TrackId(1)),
+            None,
+            &mut |_, _| status.clone().map(|s| report(s, open)),
+            crate::detail::device_widgets::Lists::default(),
+        ) else {
+            panic!()
+        };
+        chain.devices[0].plugin.clone().unwrap()
+    };
+    let running = shown(Some(PluginStatus::Running), false);
+    assert_eq!((running.state, running.line.as_str()), (PluginState::Running, "Verb by Vendor"));
+    assert_eq!(running.button(), Some(("Open editor", "device.openEditor")));
+    assert_eq!(shown(Some(PluginStatus::Running), true).button(), Some(("Close editor", "device.closeEditor")));
+    let crashed = shown(Some(PluginStatus::Crashed("its host process exited".into())), false);
+    assert_eq!(crashed.button(), Some(("Restart", "device.restart")));
+    assert!(crashed.line.contains("exited"));
+    let missing = shown(Some(PluginStatus::Missing), false);
+    assert_eq!((missing.state, missing.button()), (PluginState::Missing, None));
+    assert_eq!(shown(Some(PluginStatus::Loading), false).button(), None);
+    // Not playing: nothing runs, nothing to press.
+    let stopped = shown(None, false);
+    assert_eq!((stopped.state, stopped.button()), (PluginState::Stopped, None));
+    // A built-in effect or instrument has no plug-in part.
+    let Detail::Devices(chain) = build(&demo_project(), Some(TrackId(1)), None) else { panic!() };
+    assert!(chain.devices.iter().all(|d| d.plugin.is_none()));
+}
+
+#[test]
+fn a_clips_ara_editor_lands_in_the_clip_view_or_offers_to_open() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let project = with_plugin();
+    let chain_with = |report: PluginReport| {
+        let Detail::Devices(chain) = build_with(
+            &project,
+            Some(TrackId(1)),
+            None,
+            &mut |_, _| Some(report.clone()),
+            crate::detail::device_widgets::Lists::default(),
+        ) else {
+            panic!()
+        };
+        chain
+    };
+    let bound = PluginReport { ara: true, ..report(PluginStatus::Running, false) };
+    assert!(chain_with(bound.clone()).devices[0].plugin.as_ref().unwrap().ara);
+    // Embedded: it lands at the area's corner, the whole of it showing.
+    let embedded =
+        chain_with(PluginReport { editor_embedded: Some((300, 200)), ..report(PluginStatus::Running, true) });
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 300.0)).build_ui_state(
+        |ui, (places, actions): &mut (Vec<EditorPlace>, Vec<Action>)| {
+            places.clear();
+            let area = ui.available_rect_before_wrap();
+            show_ara_editor(ui, area, &embedded, 0, actions, places);
+        },
+        (Vec::new(), Vec::new()),
+    );
+    harness.run();
+    let place = harness.state().0[0];
+    assert_eq!((place.track, place.device), (TrackId(1), 0));
+    assert_eq!((place.placement.clip_width, place.placement.clip_height), (300, 200));
+    // Float above it takes it out to a window of its own.
+    harness.get_by_label("Float Verb").click();
+    harness.run();
+    let float = &harness.state().1[0];
+    assert_eq!((float.id, float.params.clone()), ("view.araFloat", json!({ "track": 1, "device": 0, "float": true })));
+    // Closed: the area offers to open it, and the button opens that plug-in's editor.
+    let closed = chain_with(bound);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 300.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            let area = ui.available_rect_before_wrap();
+            show_ara_editor(ui, area, &closed, 0, actions, &mut Vec::new());
+        },
+        Vec::new(),
+    );
+    harness.run();
+    harness.get_by_label("Open editor Verb").click();
+    harness.run();
+    assert_eq!(harness.state()[0].id, "device.openEditor");
+    assert_eq!(harness.state()[0].params, json!({ "track": 1, "device": 0 }));
+}
+
+#[test]
+fn an_embedded_editor_takes_its_room_and_says_where_it_lands() {
+    use egui_kittest::Harness;
+    let project = with_plugin();
+    let embedded = PluginReport { editor_embedded: Some((300, 200)), ..report(PluginStatus::Running, true) };
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(embedded.clone()),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    assert_eq!(chain.devices[0].plugin.as_ref().unwrap().embedded, Some((300, 200)));
+    let detail = Detail::Devices(chain);
+    for stacked in [false, true] {
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 300.0)).build_ui_state(
+            |ui, places: &mut Vec<EditorPlace>| {
+                places.clear();
+                let mut actions = Vec::new();
+                if stacked {
+                    show_stack(ui, &detail, &[], &mut actions, places);
+                } else {
+                    show_row(ui, &detail, &[], &mut actions, places);
+                }
+            },
+            Vec::new(),
+        );
+        harness.run();
+        let places = harness.state();
+        assert_eq!(places.len(), 1, "stacked {stacked}");
+        let place = places[0];
+        assert_eq!((place.track, place.device), (TrackId(1), 0));
+        // Under the plug-in's line and button (past the harness's own margin), the whole
+        // editor showing (at 1 pixel a point).
+        let p = place.placement;
+        let margin = p.y - EDITOR_TOP as i32;
+        assert!(margin >= 0, "stacked {stacked}: {p:?}");
+        assert_eq!((p.x, p.clip_x, p.clip_y), (PAD as i32 + margin, p.x, p.y), "stacked {stacked}");
+        assert_eq!((p.clip_width, p.clip_height), (300, 200), "stacked {stacked}");
+    }
+    // A panel too short for it shows what fits; one with no room hides it.
+    let margin = {
+        let mut probe = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 300.0)).build_ui_state(
+            |ui, places: &mut Vec<EditorPlace>| {
+                places.clear();
+                show_row(ui, &detail, &[], &mut Vec::new(), places);
+            },
+            Vec::new(),
+        );
+        probe.run();
+        probe.state()[0].placement.y as f32 - EDITOR_TOP
+    };
+    let mut short = Harness::builder()
+        .allow_missing_glyphs()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(600.0, EDITOR_TOP + 50.0 + margin * 2.0))
+        .build_ui_state(
+            |ui, places: &mut Vec<EditorPlace>| {
+                places.clear();
+                show_row(ui, &detail, &[], &mut Vec::new(), places);
+            },
+            Vec::new(),
+        );
+    short.run();
+    assert_eq!((short.state()[0].placement.clip_width, short.state()[0].placement.clip_height), (300, 50));
+    let mut none = Harness::builder()
+        .allow_missing_glyphs()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(600.0, EDITOR_TOP - 1.0 + margin * 2.0))
+        .build_ui_state(
+            |ui, places: &mut Vec<EditorPlace>| {
+                places.clear();
+                show_row(ui, &detail, &[], &mut Vec::new(), places);
+            },
+            Vec::new(),
+        );
+    none.run();
+    assert_eq!(none.state()[0].placement, Placement::HIDDEN);
+}
+
+#[test]
+fn the_editor_button_asks_for_the_device_command() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let project = with_plugin();
+    let Detail::Devices(chain) = build_with(
+        &project,
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(report(PluginStatus::Running, false)),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let detail = Detail::Devices(chain);
+    for stacked in [false, true] {
+        let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, 200.0)).build_ui_state(
+            |ui, actions: &mut Vec<Action>| {
+                let mut places = Vec::new();
+                if stacked {
+                    show_stack(ui, &detail, &[], actions, &mut places);
+                } else {
+                    show_row(ui, &detail, &[], actions, &mut places);
+                }
+                assert!(places.is_empty());
+            },
+            Vec::new(),
+        );
+        harness.get_by_label("Open editor Verb").click();
+        harness.run();
+        let actions = harness.state();
+        assert_eq!(actions.len(), 1, "stacked {stacked}");
+        assert_eq!(actions[0].id, "device.openEditor");
+        assert_eq!(actions[0].params, json!({ "track": 1, "device": 0 }));
+    }
+}
+
+#[test]
+fn a_theme_lays_a_generated_list_side_by_side() {
+    let mut project = demo_project();
+    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let graph = chain.devices[0].graph.as_ref().unwrap();
+    let (theme, _) = crate::kit::theme::from_css(
+        "device { grid-template-columns: repeat(3, 1fr); } device-control { height: 48px; }",
+    );
+    crate::kit::skin::configure(&theme.skin);
+    let cells = parameter_layout(&graph.parameters, 300.0, f32::INFINITY, &[]);
+    crate::kit::skin::configure(&crate::kit::skin::Skin::default());
+    let lefts: Vec<f32> = cells.iter().take(4).map(|c| c.left()).collect();
+    assert_eq!(lefts, [0.0, 100.0, 200.0, 0.0], "three to a line, then the next line");
+    assert!(cells[0].height() >= 48.0 && cells[3].top() >= 48.0, "{cells:?}");
+}
+
+#[test]
+fn stock_value_text_drops_the_minus_of_a_negative_that_rounds_to_zero() {
+    let mut parameter = GraphParameter {
+        text: String::new(),
+        default: 0.0,
+        control: suhina_device_sdk::ParameterControl::Knob,
+        unit: "dB".into(),
+        id: "gain".into(),
+        name: "Gain".into(),
+        min: -1.0,
+        max: 1.0,
+        value: 0.0,
+        ui: suhina_device_sdk::ParameterUi::default(),
+    };
+    parameter.ui.decimals = 2;
+    assert_eq!(super::parameters::value_text(&parameter, -0.004), "0.00 dB");
+    assert_eq!(super::parameters::value_text(&parameter, -0.014), "-0.01 dB");
+}
+
+#[test]
+fn an_embedded_editor_hides_the_list_so_the_list_takes_no_room() {
+    let mut project = demo_project();
+    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
+    let Detail::Devices(mut chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let Detail::Devices(plugin) = build_with(
+        &with_plugin(),
+        Some(TrackId(1)),
+        None,
+        &mut |_, _| Some(PluginReport { editor_embedded: Some((300, 200)), ..report(PluginStatus::Running, true) }),
+        crate::detail::device_widgets::Lists::default(),
+    ) else {
+        panic!()
+    };
+    let device = &mut chain.devices[0];
+    let graph = device.graph.clone().unwrap();
+    assert!(list_right(device, &graph) > COMPACT_WIDTH, "two columns");
+    device.plugin = plugin.devices[0].plugin.clone();
+    assert_eq!(list_right(device, &graph), 0.0);
+}
+
+#[test]
+fn a_long_list_shows_its_first_two_columns() {
+    let mut project = demo_project();
+    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let graph = chain.devices[0].graph.as_ref().unwrap();
+    // Utility's list fills two columns of this height, so nothing is left out.
+    assert_eq!(list_fit(&graph.parameters, COMPACT_HEIGHT), None);
+    // Three rows a column: the rest wait behind the chevron.
+    let row = parameter_height(&graph.parameters[0]);
+    let fit = list_fit(&graph.parameters, row * 3.0).unwrap();
+    assert!((1..graph.parameters.len()).contains(&fit), "{fit}");
+    let cells = parameter_layout(&graph.parameters, COMPACT_WIDTH, row * 3.0, &[]);
+    assert!(cells[..fit].iter().all(|c| c.left() < COMPACT_WIDTH * 2.0), "{cells:?}");
+    assert!(cells[fit].left() >= COMPACT_WIDTH * 2.0, "{cells:?}");
+}
+
+#[test]
+fn a_tall_list_stays_in_two_columns() {
+    let mut project = demo_project();
+    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let graph = chain.devices[0].graph.as_ref().unwrap();
+    let mut parameters = graph.parameters.clone();
+    for _ in 0..5 {
+        parameters.extend_from_slice(&graph.parameters);
+    }
+    let cells = parameter_layout(&parameters, COMPACT_WIDTH, tall_list_height(&parameters), &[]);
+    assert!(cells.iter().all(|c| c.left() < COMPACT_WIDTH * 2.0), "{cells:?}");
+    assert!(cells.iter().any(|c| c.left() >= COMPACT_WIDTH), "{cells:?}");
+}
+
+#[test]
+fn columns_get_room_between_them_as_many_as_there_are() {
+    let cell = |left: f32| Rect::from_min_size(Pos2::new(left, 0.0), Vec2::new(100.0, 20.0));
+    let mut cells = [cell(0.0), cell(100.0), cell(200.0), cell(200.0)];
+    let lines = spread_columns(&mut cells, 100.0);
+    let lefts: Vec<f32> = cells.iter().map(|c| c.left()).collect();
+    assert_eq!(lefts, [0.0, 100.0 + LIST_GAP, 200.0 + LIST_GAP * 2.0, 200.0 + LIST_GAP * 2.0]);
+    assert_eq!(lines, [100.0 + LIST_GAP / 2.0, 200.0 + LIST_GAP * 1.5]);
+    // Each line stands between the end of a column and the start of the next.
+    assert!(cells[0].right() < lines[0] && lines[0] < cells[1].left());
+    assert!(cells[1].right() < lines[1] && lines[1] < cells[2].left());
+}
+
+#[test]
+fn a_theme_s_cells_in_one_column_stay_together() {
+    // Three cells to a 300 point column: no room and no line between them.
+    let cell = |left: f32| Rect::from_min_size(Pos2::new(left, 0.0), Vec2::new(100.0, 48.0));
+    let mut cells = [cell(0.0), cell(100.0), cell(200.0), cell(0.0)];
+    let before = cells;
+    assert!(spread_columns(&mut cells, 300.0).is_empty());
+    assert_eq!(cells, before);
+}
+
+#[test]
+fn a_list_with_a_canvas_or_placed_cells_keeps_its_positions() {
+    let mut project = demo_project();
+    project.channels[0].devices = vec![Device::new("Utility", DeviceKind::Builtin("utility".into()))];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let mut graph = chain.devices[0].graph.clone().unwrap();
+    assert!(list_spreads(&graph));
+    // Two columns: the panel is as wide as them and the room between them.
+    assert_eq!(list_right(&chain.devices[0], &graph), COMPACT_WIDTH * 2.0 + LIST_GAP);
+    graph.parameters[0].ui.position = Some([0.0, 0.0]);
+    assert!(!list_spreads(&graph));
+    assert!(list_spreads(&chain.devices[0].graph.clone().unwrap()));
+}
+
+#[test]
+fn host_values_reach_devices_inside_groups_with_or_without_live_values() {
+    use super::{Detail, DeviceAt, DeviceBox, build, give_host_values};
+    use suhina_engine::model::{Branch, Channel, ChannelId, Device, DeviceGroup, DeviceKind, Project, Track, TrackId};
+    let multiband = || Device::new("Multiband", DeviceKind::Builtin("multiband".into()));
+    let mut project = Project::default();
+    project.tracks.push(Track { channel: Some(ChannelId(1)), ..Track::new(TrackId(1), "T") });
+    let mut channel = Channel::new(ChannelId(1), "T");
+    let branch = Branch { devices: vec![multiband()], ..Branch::new("B") };
+    channel.devices = vec![multiband(), Device::group("G", DeviceGroup::with_branches(vec![branch]))];
+    project.channels.push(channel);
+    let Detail::Devices(mut chain) = build(&project, Some(TrackId(1)), None) else {
+        panic!("the track's devices");
+    };
+    let top = DeviceAt::at(0);
+    let inner = DeviceAt(vec![1, 0, 0]);
+    let value = |devices: &[DeviceBox], at: &DeviceAt, id: &str| {
+        let device = if *at == top {
+            &devices[0]
+        } else {
+            &devices[1].group.as_ref().expect("the group").branches[0].devices[0]
+        };
+        let graph = device.graph.as_ref().expect("its panel");
+        graph.parameters.iter().rfind(|p| p.id == id).map(|p| p.value)
+    };
+
+    // No player: the panel still knows it is open, and nothing is live.
+    assert!(!give_host_values(&mut chain.devices, Some(&inner), &mut |_| None));
+    assert_eq!(value(&chain.devices, &inner, suhina_device_sdk::ui::EXPANDED_ID), Some(1.0));
+    assert_eq!(value(&chain.devices, &top, suhina_device_sdk::ui::EXPANDED_ID), Some(0.0));
+    assert_eq!(value(&chain.devices, &inner, "#r0"), None);
+
+    // A player whose monitor holds the device inside the group's values.
+    let live = give_host_values(&mut chain.devices, None, &mut |at| {
+        (*at == inner).then_some([-3.0; suhina_device_api::MAX_READOUTS])
+    });
+    assert!(live);
+    assert_eq!(value(&chain.devices, &inner, "#r0"), Some(-3.0));
+    assert_eq!(value(&chain.devices, &top, "#r0"), None);
+}
+
+/// The demo's Beat B shown as an audio clip with `panel`, gain `db`, transpose `transpose`, and
+/// its start marker at 1 beat.
+fn audio_detail(panel: AudioPanel, db: f64, transpose: f64) -> (Detail, ClipId) {
+    let project = demo_project();
+    let beat_b = project.arrangement.lanes[0].clips[1].id;
+    let Detail::Clip(mut info, chain) =
+        build(&project, Some(TrackId(1)), Some(ClipRef::Arrangement(TrackId(1), beat_b)))
+    else {
+        panic!("expected the clip")
+    };
+    info.audio = true;
+    info.gain_db = Some(db);
+    info.transpose = transpose;
+    info.warped = true;
+    info.markers = (1.0, 5.0);
+    info.looping = false;
+    info.loop_range = None;
+    info.panel = Some(AudioPanel { clip: beat_b, ..panel });
+    (Detail::Clip(info, chain), beat_b)
+}
+
+fn panel_harness(detail: Detail) -> egui_kittest::Harness<'static, Vec<Action>> {
+    panel_harness_tall(detail, 260.0)
+}
+
+/// [`panel_harness`] in a window `height` points tall.
+fn panel_harness_tall(detail: Detail, height: f32) -> egui_kittest::Harness<'static, Vec<Action>> {
+    egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1000.0, height))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        )
+}
+
+/// Two presses at `at` close together: a double-click. It waits first, as a person would, so a
+/// click just before does not make it a triple click.
+/// One click at `at`, well after any earlier one (so it is no double-click).
+fn click(harness: &mut egui_kittest::Harness<'static, Vec<Action>>, at: egui::Pos2) {
+    harness.hover_at(at);
+    harness.run();
+    for _ in 0..40 {
+        harness.step();
+    }
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run();
+}
+
+fn double_click(harness: &mut egui_kittest::Harness<'static, Vec<Action>>, at: egui::Pos2) {
+    harness.hover_at(at);
+    harness.run();
+    for _ in 0..40 {
+        harness.step();
+    }
+    for _ in 0..2 {
+        harness.hover_at(at);
+        harness.drag_at(at);
+        harness.drop_at(at);
+        harness.step();
+    }
+    harness.run();
+}
+
+/// The Gain group's fader: dragged up it raises the gain in one command when let go; a
+/// double-click puts it at 0 dB (`docs/spec/clip-panel.md` › Groups).
+#[test]
+fn the_gain_fader_drags_and_resets() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (detail, beat_b) = audio_detail(AudioPanel::default(), -6.0, 0.0);
+    let mut harness = panel_harness(detail);
+    let fader = harness.get_by_label("Gain fader: -6.0 dB");
+    assert_eq!(fader.accesskit_node().role(), egui::accesskit::Role::Slider);
+    let at = fader.rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.run();
+    for dy in [5.0, 10.0, 20.0] {
+        harness.hover_at(at - egui::vec2(0.0, dy));
+        harness.run();
+    }
+    assert!(!harness.state().is_empty(), "the gain follows while it is dragged");
+    harness.drop_at(at - egui::vec2(0.0, 20.0));
+    harness.run();
+    let actions = std::mem::take(harness.state_mut());
+    assert!(actions.len() >= 2, "{actions:?}");
+    assert!(actions.iter().all(|a| a.id == "clip.setGain" && a.params["clip"] == json!(beat_b.0)));
+    // One undo step: every call of the drag carries its gesture.
+    assert!(actions.iter().all(|a| a.params["gesture"] == json!("clip-panel")), "{actions:?}");
+    let last = actions.last().and_then(|a| a.params["db"].as_f64());
+    assert!(last.is_some_and(|db| db > -6.0), "{last:?}");
+    double_click(&mut harness, at);
+    let reset = harness.state().last().map(|a| a.params["db"].clone());
+    assert_eq!(reset, Some(json!(0.0)));
+}
+
+/// The clip's Gain, clicked, takes the keys as the tempo does: a number typed over it and Enter
+/// set it, no text field opens, and a double-click puts it back at 0 dB.
+#[test]
+fn the_gain_field_is_typed_over_and_a_double_click_zeroes_it() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), -4.0, 0.0);
+    let mut harness = panel_harness(detail);
+    let field = harness.get_by_label("Gain: -4.0 dB").rect().center();
+    click(&mut harness, field);
+    assert!(harness.query_by_label("Gain value").is_none(), "no text field opens");
+    harness.input_mut().events.push(egui::Event::Text("-10".into()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let gains = |actions: &[Action]| -> Vec<f64> {
+        actions.iter().filter(|a| a.id == "clip.setGain").filter_map(|a| a.params["db"].as_f64()).collect()
+    };
+    assert_eq!(gains(harness.state()), [-10.0]);
+    double_click(&mut harness, field);
+    assert_eq!(gains(harness.state()).last().copied(), Some(0.0), "a double-click zeroes it");
+}
+
+/// The Pitch group's knob moves whole semitones and keeps the cents; the Cents field typed after
+/// a double-click keeps the semitones.
+#[test]
+fn the_pitch_knob_and_the_cents_field_set_the_transpose() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 2.25);
+    let mut harness = panel_harness(detail);
+    let at = harness.get_by_label("Pitch: +2 st").rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.run();
+    harness.hover_at(at - egui::vec2(0.0, 6.0));
+    harness.run();
+    harness.hover_at(at - egui::vec2(0.0, 12.0));
+    harness.run();
+    harness.drop_at(at - egui::vec2(0.0, 12.0));
+    harness.run();
+    let actions = std::mem::take(harness.state_mut());
+    assert!(actions.iter().all(|a| a.id == "clip.setAudio"));
+    // Up by whole semitones (a quarter semitone a point, counted once the drag has started past
+    // egui's threshold), the 25 cents kept.
+    let last = actions.last().and_then(|a| a.params["transpose"].as_f64()).unwrap_or(0.0);
+    assert!(last > 2.25 && ((last - 0.25) - (last - 0.25).round()).abs() < 1e-9, "{last}");
+    // A double-click puts the cents at 0; a number typed over the field and Enter sets them.
+    let cents = harness.get_by_label("Cents: +25").rect().center();
+    double_click(&mut harness, cents);
+    let reset = harness.state().last().map(|a| a.params["transpose"].clone());
+    assert_eq!(reset, Some(json!(2.0)), "the cents at 0, the semitones kept");
+    harness.input_mut().events.push(egui::Event::Text("-10".into()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let typed = harness.state().last().map(|a| a.params["transpose"].clone());
+    assert_eq!(typed, Some(json!(1.9)), "2 semitones less 10 cents");
+}
+
+/// The Pitch knob, clicked, steps a semitone with an arrow key and an octave with Shift, the
+/// cents kept; so does the Semitones field, opened by its click. Each key starts from +2: the
+/// harness sends the actions but does not apply them to the panel.
+#[test]
+fn shift_and_an_arrow_move_the_pitch_by_an_octave() {
+    use egui_kittest::kittest::Queryable;
+    for label in ["Pitch: +2 st", "Semitones: +2"] {
+        for (modifiers, key, wanted) in
+            [(egui::Modifiers::NONE, egui::Key::ArrowUp, 3.25), (egui::Modifiers::SHIFT, egui::Key::ArrowDown, -9.75)]
+        {
+            let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 2.25);
+            let mut harness = panel_harness(detail);
+            harness.get_by_label(label).click();
+            harness.run();
+            harness.state_mut().clear();
+            harness.key_press_modifiers(modifiers, key);
+            harness.run();
+            let transpose = harness.state().last().and_then(|a| a.params["transpose"].as_f64());
+            assert_eq!(transpose, Some(wanted), "{label}: {modifiers:?} {key:?} from +2");
+        }
+    }
+}
+
+/// A number typed into the Pitch knob shows on the Semitones field under it, not over the knob,
+/// which stays in sight; Enter sets it.
+#[test]
+fn a_number_typed_into_the_pitch_knob_shows_on_the_semitones_field() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 2.0);
+    let mut harness = panel_harness(detail);
+    let knob = harness.get_by_label("Pitch: +2 st").rect();
+    let semitones = harness.get_by_label("Semitones: +2").rect();
+    harness.get_by_label("Pitch: +2 st").click();
+    harness.run();
+    harness.input_mut().events.push(egui::Event::Text("17".into()));
+    harness.run();
+    let shown: Vec<Pos2> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "17" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(semitones.contains(shown[0]), "{shown:?} on the Semitones field {semitones:?}");
+    assert!(!knob.contains(shown[0]), "{shown:?} not on the knob {knob:?}");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let transpose = harness.state().last().and_then(|a| a.params["transpose"].as_f64());
+    assert_eq!(transpose, Some(17.0));
+}
+
+/// The Semitones field, clicked, takes the keys as the control bar's tempo does: the arrows step
+/// it from the value as applied (the harness never applies a step, so each Up from +2 sends +3),
+/// and a number typed over it and Enter set it.
+#[test]
+fn the_open_semitones_field_steps_from_the_applied_value() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 2.25);
+    let mut harness = panel_harness(detail);
+    harness.get_by_label("Semitones: +2").click();
+    harness.run();
+    harness.state_mut().clear();
+    for _ in 0..2 {
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+    }
+    let sent: Vec<f64> = harness.state().iter().filter_map(|a| a.params["transpose"].as_f64()).collect();
+    assert_eq!(sent, [3.25, 3.25], "each step from the applied +2");
+
+    harness.state_mut().clear();
+    assert!(harness.query_by_label("Semitones value").is_none(), "no text field opens");
+    harness.input_mut().events.push(egui::Event::Text("7".into()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let sent = harness.state().last().and_then(|a| a.params["transpose"].as_f64());
+    assert_eq!(sent, Some(7.25), "7 typed, the cents kept");
+}
+
+/// With each step applied to the clip as the window applies it, repeated Shift+Up in the open
+/// Semitones field adds exactly an octave each time on a fractional transpose: -0.5 (-1 st and
+/// +50 ct), then 11.5, then 23.5, the cents kept.
+#[test]
+fn shift_up_in_the_open_semitones_field_adds_an_octave_each_time_on_a_fractional_transpose() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, -0.5);
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1000.0, 260.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            |ui, (detail, actions): &mut (Detail, Vec<Action>)| {
+                // The last transpose sent is the clip's, as the project would have it.
+                let sent = actions.iter().rev().find_map(|a| a.params["transpose"].as_f64());
+                if let (Some(transpose), Detail::Clip(info, _)) = (sent, &mut *detail) {
+                    info.transpose = transpose;
+                }
+                show_row(ui, detail, &[], actions, &mut Vec::new());
+            },
+            (detail, Vec::new()),
+        );
+    // -0.5 shows as -1 semitone and +50 cents.
+    harness.get_by_label("Semitones: -1").click();
+    harness.run();
+    for wanted in [11.5, 23.5] {
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowUp);
+        harness.run();
+        let sent = harness.state().1.iter().rev().find_map(|a| a.params["transpose"].as_f64());
+        assert_eq!(sent, Some(wanted));
+    }
+}
+
+/// The Cents field dragged past +50 goes on into the next semitones, and dragged down past -50
+/// into the ones under, smoothly: each value sent applied as the window applies it, every frame
+/// moves on from the last, never stuck at a semitone's edge and never jumping a semitone a frame.
+#[test]
+fn the_cents_field_drags_smoothly_across_semitones() {
+    use egui_kittest::kittest::Queryable;
+    for (way, beyond) in [(-1.0_f32, 1.0), (1.0, -1.0)] {
+        let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 0.0);
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(egui::vec2(1000.0, 260.0))
+            .with_step_dt(1.0 / 60.0)
+            .with_max_steps(60)
+            .build_ui_state(
+                |ui, (detail, actions): &mut (Detail, Vec<Action>)| {
+                    let sent = actions.iter().rev().find_map(|a| a.params["transpose"].as_f64());
+                    if let (Some(transpose), Detail::Clip(info, _)) = (sent, &mut *detail) {
+                        info.transpose = transpose;
+                    }
+                    show_row(ui, detail, &[], actions, &mut Vec::new());
+                },
+                (detail, Vec::new()),
+            );
+        harness.run();
+        let at = harness.get_by_label("Cents: 0").rect().center();
+        harness.hover_at(at);
+        harness.step();
+        harness.drag_at(at);
+        harness.step();
+        for step in 1..=40 {
+            harness.hover_at(at + egui::vec2(0.0, way * step as f32 * 8.0));
+            harness.step();
+        }
+        harness.drop_at(at + egui::vec2(0.0, way * 320.0));
+        harness.step();
+        harness.run();
+        let sent: Vec<f64> = harness.state().1.iter().filter_map(|a| a.params["transpose"].as_f64()).collect();
+        let last = sent.last().copied().unwrap_or(0.0);
+        assert!(last * beyond > 1.0, "{way}: past a whole semitone: {sent:?}");
+        let steps: Vec<f64> = sent.windows(2).map(|w| (w[1] - w[0]) * beyond).collect();
+        assert!(steps.iter().all(|d| *d >= -1e-9 && *d < 0.5), "{way}: smooth, one way: {sent:?}");
+    }
+}
+
+/// The tempo is typed over the field once clicked (no text field opens), halved and doubled, each
+/// a `clip.setTempo` set by hand; Escape leaves a typed tempo unset.
+#[test]
+fn the_tempo_is_typed_halved_and_doubled() {
+    use egui_kittest::kittest::Queryable;
+    let panel = AudioPanel {
+        tempo: Some(96.0),
+        tempo_source: Some(suhina_engine::model::TempoSource::Name),
+        ..AudioPanel::default()
+    };
+    let (detail, beat_b) = audio_detail(panel, 0.0, 0.0);
+    let mut harness = panel_harness(detail);
+    assert!(harness.query_by_label("Tempo: 96.000").is_some());
+    harness.get_by_label("Halve the tempo").click();
+    harness.run();
+    harness.get_by_label("Double the tempo").click();
+    harness.run();
+    // One click takes the keys; the number is typed over the field.
+    let field = harness.get_by_label("Tempo: 96.000").rect().center();
+    click(&mut harness, field);
+    assert!(harness.query_by_label("Tempo value").is_none(), "no text field opens");
+    harness.input_mut().events.push(egui::Event::Text("124.5".into()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let sets: Vec<(f64, String)> = harness
+        .state()
+        .iter()
+        .filter(|a| a.id == "clip.setTempo")
+        .map(|a| (a.params["bpm"].as_f64().unwrap_or(0.0), a.params["source"].as_str().unwrap_or("").into()))
+        .collect();
+    assert_eq!(sets, [(48.0, "manual".into()), (192.0, "manual".into()), (124.5, "manual".into())]);
+    assert!(harness.state().iter().all(|a| a.params["clip"] == json!(beat_b.0)));
+    let before = harness.state().len();
+    click(&mut harness, field);
+    harness.input_mut().events.push(egui::Event::Text("80".into()));
+    harness.run();
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(harness.state().len(), before);
+}
+
+/// The tempo field, clicked, steps with the arrows, a whole BPM each, with no text field open.
+#[test]
+fn the_tempo_field_clicked_steps_with_the_arrows() {
+    use egui_kittest::kittest::Queryable;
+    let panel = AudioPanel {
+        tempo: Some(96.0),
+        tempo_source: Some(suhina_engine::model::TempoSource::Name),
+        ..AudioPanel::default()
+    };
+    let (detail, _) = audio_detail(panel, 0.0, 0.0);
+    let mut harness = panel_harness(detail);
+    let field = harness.get_by_label("Tempo: 96.000").rect().center();
+    click(&mut harness, field);
+    assert!(harness.query_by_label("Tempo value").is_none(), "no text field opens");
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    let sets: Vec<f64> =
+        harness.state().iter().filter(|a| a.id == "clip.setTempo").filter_map(|a| a.params["bpm"].as_f64()).collect();
+    assert_eq!(sets, [97.0]);
+}
+
+/// Set beside a marker puts it at the playhead, as a beat of the clip's content, on a quarter beat.
+#[test]
+fn set_puts_a_marker_at_the_playhead() {
+    use egui_kittest::kittest::Queryable;
+    let panel = AudioPanel { playhead: Some(3.3), set_buttons: true, ..AudioPanel::default() };
+    let (detail, _) = audio_detail(panel, 0.0, 0.0);
+    let mut harness = panel_harness(detail);
+    harness.get_by_label("Set Start marker to the playhead").click();
+    harness.run();
+    harness.get_by_label("Set End marker to the playhead").click();
+    harness.run();
+    let actions = harness.state();
+    assert_eq!(actions[0].id, "clip.setStart");
+    assert_eq!(actions[0].params["offset"], json!(3.25));
+    assert_eq!(actions[1].id, "clip.setLength");
+    assert_eq!(actions[1].params["length"], json!(2.25), "the end at 3.25, from the start marker at 1");
+}
+
+/// A slot's clip has no place on the arrangement's timeline: no Set buttons.
+#[test]
+fn a_slots_clip_has_no_set_buttons() {
+    use egui_kittest::kittest::Queryable;
+    let (Detail::Clip(mut info, chain), _) = audio_detail(AudioPanel::default(), 0.0, 0.0) else {
+        panic!("expected the clip")
+    };
+    info.at = Some(ClipRef::Slot(TrackId(1), 0));
+    let harness = panel_harness(Detail::Clip(info, chain));
+    assert!(harness.query_by_label("Set Start marker to the playhead").is_none());
+    assert!(harness.query_by_label("Start marker: 1.2.1").is_some());
+}
+
+/// The fields keep a gap between them: the column is no longer one gray box over its rows
+/// (#1190). Start and End sit side by side, Warp over Mode.
+#[test]
+fn the_panels_fields_do_not_touch() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel { tempo: Some(120.0), ..AudioPanel::default() }, 0.0, 0.0);
+    let harness = panel_harness(detail);
+    let start = harness.get_by_label("Start marker: 1.2.1").rect();
+    let end = harness.get_by_label("End marker: 2.2.1").rect();
+    assert!(end.left() - start.right() >= 4.0, "{start:?} {end:?}");
+    let warp = harness.get_by_label("Warp: On").rect();
+    let mode = harness.get_by_label("Mode: Smooth").rect();
+    assert!(mode.top() - warp.bottom() >= 4.0, "{warp:?} {mode:?}");
+}
+
+/// The scale: a switch, then its root and mode as lists under their fields. Off, the fields show
+/// the scale the switch turns on (the default, C major); a pick turns the scale on with it.
+#[test]
+fn the_scale_is_switched_and_picked_from_lists_under_its_fields() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, beat_b) = audio_detail(AudioPanel::default(), 0.0, 0.0);
+    // Tall enough for the list to open under its field (with no room it opens over it).
+    let mut harness = panel_harness_tall(detail, 600.0);
+    assert!(harness.query_by_label("Scale switch: Off").is_some());
+    let field = harness.get_by_label("Scale mode: Major").rect();
+    harness.get_by_label("Scale mode: Major").click();
+    harness.run();
+    let minor = harness.get_by_label("Minor").rect();
+    assert!(
+        minor.top() >= field.bottom() && (minor.left() - field.left()).abs() < 80.0,
+        "under its field: {minor:?} {field:?}"
+    );
+    harness.get_by_label("Minor").click();
+    harness.run();
+    harness.get_by_label("Scale root: C").click();
+    harness.run();
+    harness.get_by_label("F#").click();
+    harness.run();
+    harness.get_by_label("Scale switch: Off").click();
+    harness.run();
+    let actions = harness.state();
+    assert_eq!(actions.len(), 3, "{actions:?}");
+    let set = |i: usize| (actions[i].id, actions[i].params["root"].clone(), actions[i].params["mode"].clone());
+    assert_eq!(set(0), ("clip.setScale", json!("C"), json!("minor")));
+    assert_eq!(set(1), ("clip.setScale", json!("F#"), json!("major")));
+    assert_eq!(set(2), ("clip.setScale", json!("C"), json!("major")), "the switch turns on the default");
+    assert!(actions.iter().all(|a| a.params["clip"] == json!(beat_b.0)));
+}
+
+#[test]
+fn a_transpose_splits_into_semitones_and_cents_and_the_fader_maps_both_ways() {
+    assert_eq!(super::clip_panel::split_transpose(2.25), (2.0, 25.0));
+    assert_eq!(super::clip_panel::split_transpose(-0.4), (-0.0, -40.0));
+    // Half way reads as the lower semitone and +50, and a whole number as no cents, never "-0".
+    use super::clip_panel::split_transpose as split;
+    assert_eq!(split(0.5), (0.0, 50.0));
+    assert_eq!(split(11.5), (11.0, 50.0));
+    assert_eq!(split(0.51), (1.0, -49.0));
+    assert_eq!(split(-0.5), (-1.0, 50.0));
+    assert!(split(0.0).0.is_sign_positive() && split(-0.3).0.is_sign_positive(), "0, not -0");
+    // What the fields compose splits back into the same fields, for every cent of a semitone.
+    for st in [-3.0, 0.0, 7.0] {
+        for ct in -49..=50 {
+            let ct = f64::from(ct);
+            assert_eq!(split(st + ct / 100.0), (st, ct), "{st} st {ct} ct");
+        }
+    }
+    for db in [-70.0, -40.0, -24.0, -6.0, 0.0, 12.0, 24.0] {
+        let back = super::clip_panel::fader_db(super::clip_panel::fader_position(db));
+        assert!((back - db).abs() < 1e-9, "{db} {back}");
+    }
+    assert_eq!(super::clip_panel::fader_position(0.0), 0.5, "0 dB half-way");
+    assert_eq!(super::clip_panel::fader_position(24.0), 1.0);
+    assert_eq!(super::clip_panel::fader_position(-70.0), 0.0);
+}
+
+/// Markers read and type as bars, beats and sixteenths (4/4 here; 6/8 has three beats a bar).
+#[test]
+fn markers_are_bars_beats_and_sixteenths() {
+    use super::clip_panel::{bars_parse, bars_text};
+    assert_eq!(bars_text(0.0, 4.0, true), "1.1.1");
+    assert_eq!(bars_text(9.25, 4.0, true), "3.2.2");
+    assert_eq!(bars_text(196.65, 4.0, true), "50.1.3");
+    assert_eq!(bars_text(4.5, 4.0, false), "1.0.2");
+    assert_eq!(bars_text(3.0, 3.0, true), "2.1.1");
+    assert_eq!(bars_parse("3.2.2", 4.0, true), Some(9.25));
+    assert_eq!(bars_parse("3", 4.0, true), Some(8.0), "a bar alone is its start");
+    assert_eq!(bars_parse("1.0.2", 4.0, false), Some(4.5));
+    assert_eq!(bars_parse("x", 4.0, true), None);
+}
+
+/// A marker dragged by the beat number under the pointer moves by whole beats, following as it
+/// goes, in one undo step, as the project's tempo field steps the place it was grabbed by.
+#[test]
+fn a_marker_is_dragged_by_the_place_under_the_pointer() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 0.0);
+    let mut harness = panel_harness(detail);
+    let field = harness.get_by_label("Start marker: 1.2.1").rect();
+    // The text is right-aligned: "1.2.1", its beat the third character from the right.
+    let width = 7.0;
+    let at = egui::pos2(field.right() - 3.0 - width * 2.5, field.center().y);
+    harness.hover_at(at);
+    harness.run();
+    harness.drag_at(at);
+    harness.run();
+    for dy in [4.0, 8.0] {
+        harness.hover_at(at - egui::vec2(0.0, dy));
+        harness.run();
+    }
+    harness.drop_at(at - egui::vec2(0.0, 8.0));
+    harness.run();
+    let offsets: Vec<f64> = harness
+        .state()
+        .iter()
+        .filter(|a| a.id == "clip.setStart")
+        .filter_map(|a| a.params["offset"].as_f64())
+        .collect();
+    assert!(offsets.last().is_some_and(|o| (o - o.round()).abs() < 1e-9 && *o > 1.0), "whole beats: {offsets:?}");
+}
+
+/// A slot's clip opens the palette, as an arrangement clip's does: `clip.setColor` takes either.
+#[test]
+fn a_slots_clip_has_the_color_palette() {
+    use egui_kittest::kittest::Queryable;
+    let (Detail::Clip(mut info, chain), _) = audio_detail(AudioPanel::default(), 0.0, 0.0) else {
+        panic!("expected the clip")
+    };
+    info.at = Some(ClipRef::Slot(TrackId(1), 0));
+    let harness = panel_harness(Detail::Clip(info, chain));
+    assert!(harness.query_by_label("Clip color").is_some(), "a slot's clip opens the palette too");
+}
+
+/// Semitones at the top and cents added stay in the transpose's range.
+#[test]
+fn the_transpose_stays_within_48_semitones() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel::default(), 0.0, 48.0);
+    let mut harness = panel_harness(detail);
+    let cents = harness.get_by_label("Cents: 0").rect().center();
+    double_click(&mut harness, cents);
+    harness.input_mut().events.push(egui::Event::Text("25".into()));
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let sent = harness.state().last().map(|a| a.params["transpose"].clone());
+    assert!(sent.is_none() || sent == Some(json!(48.0)), "{sent:?}");
+}
+
+/// With the playhead outside the clip the Set buttons stay, grayed: a click sets nothing.
+#[test]
+fn set_buttons_stay_grayed_while_the_playhead_is_outside_the_clip() {
+    use egui_kittest::kittest::Queryable;
+    let (detail, _) = audio_detail(AudioPanel { set_buttons: true, ..AudioPanel::default() }, 0.0, 0.0);
+    let mut harness = panel_harness(detail);
+    harness.get_by_label("Set Start marker to the playhead").click();
+    harness.run();
+    assert!(harness.state().is_empty());
+}
+
+/// A MIDI clip's panel with its note tools, as the detail area shows it beside the piano roll:
+/// the demo's Beat B (four notes), `scale` its scale, `stacked` the layout.
+fn midi_harness(
+    scale: Option<suhina_engine::model::Scale>,
+    selected: &[usize],
+    size: egui::Vec2,
+    stacked: bool,
+) -> egui_kittest::Harness<'static, (Vec<Action>, crate::detail::piano_roll::PianoRollState)> {
+    let project = demo_project();
+    let beat_b = project.arrangement.lanes[0].clips[1].id;
+    let notes: Vec<Note> = project
+        .content(project.arrangement.lanes[0].clips[1].content)
+        .and_then(|c| {
+            c.lanes.iter().find_map(|l| match &l.data {
+                LaneData::Notes(notes) => Some(notes.to_vec()),
+                LaneData::Audio(_) => None,
+            })
+        })
+        .unwrap_or_default();
+    let Detail::Clip(mut info, _) = build(&project, Some(TrackId(1)), Some(ClipRef::Arrangement(TrackId(1), beat_b)))
+    else {
+        panic!("expected the clip")
+    };
+    if let Some(panel) = info.panel.as_mut() {
+        panel.scale = scale;
+    }
+    let selected: std::collections::BTreeSet<usize> = selected.iter().copied().collect();
+    let address = json!({ "clip": beat_b.0 });
+    egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(size)
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, (actions, state): &mut (Vec<Action>, crate::detail::piano_roll::PianoRollState)| {
+                let tools = crate::detail::midi_tools::Tools {
+                    address: &address,
+                    notes: &notes,
+                    selected: &selected,
+                    length: 16.0,
+                    nothing: false,
+                };
+                let midi = MidiTools { tools: &tools, state, show_tools: true };
+                let editor = crate::kit::element::CLIP_EDITOR.enter();
+                show_clip_column(ui, &editor, &info, stacked, Some(midi), actions);
+            },
+            (Vec::new(), crate::detail::piano_roll::PianoRollState::default()),
+        )
+}
+
+/// The tools' tabs: the Notes tab's one-click tools, then the Transform tab's Humanise with its
+/// settings in milliseconds, applied with a button that says to what
+/// (#1214, #1222).
+#[test]
+fn the_midi_panels_tabs_run_the_note_tools() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = midi_harness(None, &[1, 2], egui::vec2(1000.0, 320.0), false);
+    assert!(harness.query_by_label("Selection").is_some(), "the chip says what the tools act on");
+    assert!(harness.query_by_label("2 of 4").is_some(), "and how many");
+    // The figures are under the Clip part, the tools beside them.
+    let scale = harness.get_by_label_contains("Scale mode: ").rect();
+    let chip = harness.get_by_label("Selection").rect();
+    let reverse = harness.get_by_label("Reverse").rect();
+    assert!(chip.top() >= scale.bottom() && chip.right() <= reverse.left(), "{scale:?} {chip:?} {reverse:?}");
+    harness.get_by_label("Reverse").click();
+    harness.run();
+    let reversed = harness.state().0.last().cloned();
+    assert_eq!(reversed.as_ref().map(|a| a.id), Some("note.reverse"));
+    assert_eq!(reversed.map(|a| a.params["notes"].clone()), Some(json!([1, 2])));
+    harness.get_by_label("Transform tab").click();
+    harness.run();
+    assert!(harness.query_by_label("Reverse").is_none(), "the Notes tab's tools are away");
+    assert!(harness.query_by_label_contains("Keep chords").is_none(), "Humanise has no chords setting");
+    harness.get_by_label("Humanise 2 notes").click();
+    harness.run();
+    let humanise = harness.state().0.last().cloned();
+    assert_eq!(humanise.as_ref().map(|a| a.id), Some("note.humanize"));
+    let params = humanise.map(|a| a.params).unwrap_or_default();
+    assert_eq!((&params["ms"], &params["velocity"]), (&json!(10.0), &json!(8.0)));
+    assert!(params.get("chords").is_none(), "each note moves on its own: {params}");
+    // Ramp velocity from the list: its own settings and its own command.
+    harness.get_by_label("Transformation: Humanise").click();
+    harness.run();
+    harness.get_by_label("Ramp velocity").click();
+    harness.run();
+    assert!(harness.query_by_label("Ramp from: 20").is_some(), "{:?}", harness.state().1.transform);
+    harness.get_by_label("Ramp 2 notes").click();
+    harness.run();
+    assert_eq!(harness.state().0.last().map(|a| a.id), Some("note.rampVelocity"));
+}
+
+/// Dragging Humanise's Timing changes the setting and leaves the panel where it is (#1214).
+#[test]
+fn dragging_humanises_timing_does_not_move_the_panel() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = midi_harness(None, &[], egui::vec2(1000.0, 260.0), false);
+    harness.state_mut().1.tools_tab = crate::detail::midi_tools::ToolsTab::Transform;
+    harness.run();
+    let field = harness.get_by_label("Timing: 10 ms").rect();
+    let apply = harness.get_by_label("Humanise clip").rect();
+    harness.hover_at(field.center());
+    harness.run();
+    harness.drag_at(field.center());
+    harness.run();
+    for dy in [8.0, 16.0, 24.0] {
+        harness.hover_at(field.center() - egui::vec2(0.0, dy));
+        harness.run();
+    }
+    harness.drop_at(field.center() - egui::vec2(0.0, 24.0));
+    harness.run();
+    assert!(harness.state().1.tools.humanize_ms > 10.0, "dragged up, the timing grows");
+    assert!(harness.state().0.is_empty(), "a setting is no command");
+    assert_eq!(harness.get_by_label("Humanise clip").rect(), apply, "nothing moved");
+}
+
+/// Fit to scale fits to the clip's own scale: the command names no root or mode.
+#[test]
+fn fit_to_scale_uses_the_clips_scale() {
+    use egui_kittest::kittest::Queryable;
+    let scale = suhina_engine::model::Scale::new(2, suhina_engine::model::ScaleMode::Minor);
+    let mut harness = midi_harness(scale, &[], egui::vec2(1000.0, 260.0), false);
+    assert!(harness.query_by_label("Scale mode: Minor").is_some(), "the Clip part shows the scale");
+    harness.get_by_label("Fit to scale").click();
+    harness.run();
+    let fit = harness.state().0.last().cloned();
+    assert_eq!(fit.as_ref().map(|a| a.id), Some("note.fitToScale"));
+    let params = fit.map(|a| a.params).unwrap_or_default();
+    assert!(params.get("root").is_none() && params.get("scale").is_none(), "{params}");
+}
+
+/// Stacked, the tools part goes under the Clip part, the two not overlapping.
+#[test]
+fn a_stacked_midi_panel_puts_the_tools_under_the_clip_part() {
+    use egui_kittest::kittest::Queryable;
+    let harness = midi_harness(None, &[], egui::vec2(260.0, 700.0), true);
+    let scale = harness.get_by_label("Scale mode: Major").rect();
+    let head = harness.get_by_label("Whole clip").rect();
+    assert!(head.top() >= scale.bottom(), "{scale:?} {head:?}");
+    assert!(harness.query_by_label("Fit to scale").is_some());
+}
+
+/// The Swing row: following the project's swing, its slider sets the project's (every clip that
+/// follows changes with it); the Global switch gives the clip its own (#1221).
+#[test]
+fn the_swing_row_sets_the_projects_swing_or_the_clips_own() {
+    use egui_kittest::kittest::Queryable;
+    let mut harness = midi_harness(None, &[], egui::vec2(1000.0, 320.0), false);
+    assert!(harness.query_by_label("Use global swing: On").is_some(), "a clip follows the project's swing");
+    let slider = harness.get_by_label("Swing (global): 0 %").rect();
+    harness.hover_at(slider.center());
+    harness.run();
+    harness.drag_at(slider.center());
+    harness.run();
+    // Past egui's drag threshold, so it is a drag and not a click.
+    for dx in [10.0, 20.0, 30.0] {
+        harness.hover_at(slider.center() + egui::vec2(dx, 0.0));
+        harness.run();
+    }
+    harness.drop_at(slider.center() + egui::vec2(30.0, 0.0));
+    harness.run();
+    let sets: Vec<Action> = harness.state().0.iter().filter(|a| a.id == "transport.setSwing").cloned().collect();
+    assert!(!sets.is_empty(), "{:?}", harness.state().0);
+    assert!(sets.iter().all(|a| a.params["amount"].as_f64().is_some_and(|v| v > 0.0)));
+    assert!(sets.iter().all(|a| a.params.get("gesture").is_some()), "a drag is one gesture, one undo step");
+    harness.get_by_label("Use global swing: On").click();
+    harness.run();
+    let last = harness.state().0.last().cloned();
+    assert_eq!(last.as_ref().map(|a| a.id), Some("clip.setSwing"));
+    assert_eq!(last.map(|a| a.params["global"].clone()), Some(json!(false)));
+}
+
+/// A plug-in's panel, a generated list and a canvas panel in one row are as tall as each other,
+/// the tallest's height, never under a compact panel's (#1238).
+#[test]
+fn the_panels_in_a_row_are_one_height() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = with_plugin();
+    project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    project.channels[0].devices.push(Device::new("EQ", DeviceKind::Builtin("eq".into())));
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(2400.0, 500.0)).build_ui(|ui| {
+        show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+    });
+    harness.run_steps(3);
+    let heights: Vec<f32> = ["Verb", "Utility", "EQ"]
+        .iter()
+        .map(|name| harness.get_by_label(&format!("Device {name}")).rect().height())
+        .collect();
+    assert!(heights.iter().all(|h| (h - heights[0]).abs() < 0.5), "one height: {heights:?}");
+    assert!(heights[0] >= device_row_height() - 0.5, "at least a compact panel's: {heights:?}");
+}
+
+/// Stacked lists each keep their own scroll, also when a device before them goes: the scroll is
+/// the device's, not its place's (#826). Stacked, a list shows one column, and opened it scrolls
+/// down.
+#[test]
+fn a_stacked_list_keeps_its_scroll_when_a_device_before_it_goes() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices = vec![Device::new("Pitch", DeviceKind::Builtin("pitch".into()))];
+    for _ in 0..2 {
+        project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    }
+    let _ = project.assign_ids();
+    let mut harness =
+        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(STACK_WIDTH, 700.0)).build_ui_state(
+            |ui, detail: &mut Detail| {
+                show_stack(ui, detail, &[], &mut Vec::new(), &mut Vec::new());
+            },
+            build(&project, Some(TrackId(1)), None),
+        );
+    harness.run_steps(10);
+    // Stacked, a list shows its first page; its chevron opens the rest down the column, where it
+    // scrolls.
+    for _ in 0..3 {
+        let clicked = harness.query_all_by_label_contains("more parameters").next().map(|chevron| chevron.click());
+        if clicked.is_some() {
+            harness.run_steps(5);
+        }
+    }
+    let gains = |harness: &Harness<'_, Detail>| {
+        // Each Gain from the top of its own panel: the panels move up when one before them goes.
+        let panels: Vec<f32> = harness.query_all_by_label("Device Utility").map(|n| n.rect().top()).collect();
+        harness.query_all_by_label("Gain").zip(panels).map(|(n, top)| n.rect().top() - top).collect::<Vec<_>>()
+    };
+    let start = gains(&harness);
+    // The second Utility's list, scrolled down.
+    let second = harness.query_all_by_label("Device Utility").nth(1).unwrap().rect().center();
+    harness.hover_at(second);
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -150.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run_steps(10);
+    let scrolled = gains(&harness);
+    assert!(
+        scrolled[1] < start[1] - 10.0 && scrolled[0] == start[0],
+        "only the second list scrolls: {start:?} {scrolled:?}"
+    );
+    // Pitch goes: the Utilities move up a place each and keep their own scroll.
+    project.channels[0].devices.remove(0);
+    *harness.state_mut() = build(&project, Some(TrackId(1)), None);
+    harness.hover_at(egui::pos2(1.0, 699.0));
+    harness.run_steps(10);
+    assert_eq!(gains(&harness), scrolled, "each list keeps its own scroll");
+}
+
+/// The fills a clip panel's switch paints under the theme `css`, on or off.
+fn switch_fills(css: &str, on: bool) -> Vec<egui::Color32> {
+    use egui::{Pos2, Rect, Vec2};
+    let (theme, _) = crate::kit::theme::from_css(css);
+    crate::kit::skin::configure(&theme.skin);
+    let ctx = egui::Context::default();
+    let input = || egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))),
+        ..Default::default()
+    };
+    ctx.run_ui(input(), |ui| crate::kit::native_css::begin_frame(ui)).textures_delta.clear();
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        let mut output = ctx.run_ui(input(), |ui| {
+            let _frame = crate::kit::native_css::frame(ui);
+            let _window = crate::kit::element::WINDOW.enter();
+            let painter = ui.painter().clone();
+            let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(80.0, 20.0));
+            super::clip_panel::toggle(ui, &painter, rect, "Loop", "Loop", on);
+        });
+        output.textures_delta.clear();
+        shapes = std::mem::take(&mut output.shapes);
+    }
+    crate::kit::skin::configure(&crate::kit::skin::Skin::default());
+    shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) => Some(rect.fill),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A clip panel's switch is a toggle as every view's is: `button[kind="toggle"]`, lit by its
+/// `[checked]` rule.
+#[test]
+fn a_clip_panel_switch_is_a_toggle_lit_by_its_checked_rule() {
+    let red = egui::Color32::from_rgb(0xFF, 0, 0);
+    let green = egui::Color32::from_rgb(0, 0xFF, 0);
+    // Drawn as CSS shapes (`image: none`), so a fill is a rectangle's color.
+    let sheet = "button { image: none; } button[kind=\"toggle\"] { background-color: #FF0000; } \
+                 button[kind=\"toggle\"][checked] { background-color: #00FF00; }";
+    let off = switch_fills(sheet, false);
+    assert!(off.contains(&red) && !off.contains(&green), "off: {off:?}");
+    let on = switch_fills(sheet, true);
+    assert!(on.contains(&green) && !on.contains(&red), "on: {on:?}");
+}
+
+/// A check box shows its whole name where it fits and its short one where it does not, so a
+/// narrow tools part never cuts the name with an ellipsis.
+#[test]
+fn a_check_box_shows_its_short_name_where_the_whole_one_does_not_fit() {
+    let width = |text: &str| text.chars().count() as f32 * 6.0;
+    let (name, short) = ("Move ends too", "Ends too");
+    assert_eq!(midi_panel::check_text(name, short, 78.0, width), name);
+    assert_eq!(midi_panel::check_text(name, short, 77.0, width), short);
+}
+
+/// A stacked chain taller than its column scrolls, and a list in it shows its first page with
+/// the chevron for the rest, as in a row.
+#[test]
+fn a_stacked_chain_taller_than_its_column_scrolls() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices =
+        (0..5).map(|_| Device::new("Utility", DeviceKind::Builtin("utility".into()))).collect();
+    let _ = project.assign_ids();
+    let mut harness =
+        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(STACK_WIDTH, 400.0)).build_ui_state(
+            |ui, detail: &mut Detail| {
+                show_stack(ui, detail, &[], &mut Vec::new(), &mut Vec::new());
+            },
+            build(&project, Some(TrackId(1)), None),
+        );
+    harness.run_steps(10);
+    assert!(harness.query_all_by_label_contains("more parameters").next().is_some(), "a first page and a chevron");
+    let first = harness.query_all_by_label("Device Utility").next().unwrap().rect();
+    // Over the first panel's header, away from its list.
+    harness.hover_at(egui::pos2(first.center().x, first.top() + 6.0));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -100.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    harness.run_steps(10);
+    let moved = harness.query_all_by_label("Device Utility").next().map(|n| n.rect().top());
+    assert!(moved.is_some_and(|top| top < first.top() - 50.0), "the column scrolls: {first:?} to {moved:?}");
+}
+
+/// The extra height a padded device panel asks for lasts one frame: a frame that shows no chain
+/// with devices (an empty track, a clip editor) leaves none, so the detail area shrinks back.
+#[test]
+fn the_height_a_padded_panel_asks_for_does_not_outlive_its_frame() {
+    let ctx = egui::Context::default();
+    ctx.data_mut(|d| d.insert_temp(shown_device_extra_id(), 40.0_f32));
+    assert_eq!(shown_device_insets(&ctx, 6.0), 40.0, "the frame after the panel was shown");
+    assert_eq!(shown_device_insets(&ctx, 6.0), 6.0, "gone when nothing leaves it again");
+}
+
+/// #1262: a plug-in that is late with blocks shows, beside how many, the longest time it took
+/// itself, as its host measured it.
+#[test]
+fn a_late_plug_in_shows_its_own_longest_time() {
+    let late = |longest_process_us| PluginReport {
+        blocks: 200,
+        late_blocks: 98,
+        longest_process_us,
+        ..report(PluginStatus::Running, false)
+    };
+    assert_eq!(
+        PluginBox::from_report(Some(late(31_200))).line,
+        "Verb by Vendor · 49% of blocks late · plug-in up to 31 ms"
+    );
+    assert_eq!(
+        PluginBox::from_report(Some(late(2_450))).line,
+        "Verb by Vendor · 49% of blocks late · plug-in up to 2.5 ms"
+    );
+    assert_eq!(
+        PluginBox::from_report(Some(late(640))).line,
+        "Verb by Vendor · 49% of blocks late · plug-in up to 640 µs"
+    );
+    // Not timed yet (an older host, or no block answered): no time is shown.
+    assert_eq!(PluginBox::from_report(Some(late(0))).line, "Verb by Vendor · 49% of blocks late");
+    // A plug-in that is never late shows no time either.
+    let on_time = PluginReport { blocks: 200, longest_process_us: 900, ..report(PluginStatus::Running, false) };
+    assert_eq!(PluginBox::from_report(Some(on_time)).line, "Verb by Vendor");
+}
+
+/// After a chain's last panel, the slot a dropped effect goes in: as tall as the panels, right of
+/// them, never over one however little room is left, and no hint text in its place
+/// (#1487 L11, B13).
+#[test]
+fn the_slot_after_a_chains_last_device_never_covers_it() {
+    let mut project = demo_project();
+    for _ in 0..2 {
+        project.channels[0].devices.push(Device::new("Utility", DeviceKind::Builtin("utility".into())));
+    }
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let css = "device { background-color: #0000FF; } drop-target[kind=\"append\"] { background-color: #00FF00; }";
+    let draw = |width: f32| {
+        crate::kit::skin::configure(&crate::kit::skin::Skin { css: Some(css.into()), ..Default::default() });
+        let area = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(width, 300.0));
+        let ctx = egui::Context::default();
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let _frame = crate::kit::native_css::frame_with_motion(ui, false);
+                let painter = ui.painter().clone();
+                chain_row(ui, &painter, area, &chain, &[], &mut Vec::new(), &mut Vec::new());
+            });
+            output.textures_delta.clear();
+            shapes = output.shapes;
+        }
+        crate::kit::skin::configure(&crate::kit::skin::Skin::default());
+        let fills = |color: egui::Color32| -> Vec<Rect> {
+            shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == color => Some(r.rect),
+                    _ => None,
+                })
+                .collect()
+        };
+        let texts = shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == APPEND_HINT));
+        (fills(egui::Color32::BLUE), fills(egui::Color32::from_rgb(0, 0xFF, 0)), texts)
+    };
+    let (panels, slots, hint_text) = draw(1400.0);
+    assert_eq!(panels.len(), 2, "{panels:?}");
+    assert_eq!(slots.len(), 1, "{slots:?}");
+    let (last, slot) = (panels[1], slots[0]);
+    assert!(slot.left() > last.right(), "{slot:?} after {last:?}");
+    assert_eq!((slot.top(), slot.height()), (last.top(), last.height()), "as tall as the panels");
+    assert!(!hint_text, "the slot is named, not written over the chain");
+    // Room for the panels and a few points more: the slot is cut at the area's edge, not drawn
+    // back over the last panel.
+    let (panels, slots, _) = draw(last.right() + 8.0);
+    for slot in &slots {
+        assert!(panels.iter().all(|p| !p.intersects(slot.shrink(0.5))), "{slot:?} over {panels:?}");
+    }
+}
+
+/// A compressor reads a key (sidechain): its panel's SC button lists the other tracks, and a
+/// pick runs `device.setKey`; once it reads one, the button names it, and Sidechain to on the
+/// source's menu lists the compressor as keyed from there.
+#[test]
+fn a_compressors_sidechain_button_picks_a_source_track() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    let reader = project.track(TrackId(1)).and_then(|t| t.channel).unwrap();
+    project
+        .channel_mut(reader)
+        .unwrap()
+        .devices
+        .push(Device::new("Compressor", DeviceKind::Builtin("compressor".into())));
+    let source_name = project.shown_track_name(TrackId(2));
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let side = chain.devices[0].sidechain.clone().expect("a compressor reads a key");
+    assert_eq!(side.key, None);
+    assert!(side.sources.iter().any(|(t, _)| *t == TrackId(2)), "{:?}", side.sources);
+    assert!(side.sources.iter().all(|(t, _)| *t != TrackId(1)), "not its own track: {:?}", side.sources);
+    let detail = Detail::Devices(chain);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(700.0, 500.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            let mut places = Vec::new();
+            show_row(ui, &detail, &[], actions, &mut places);
+        },
+        Vec::new(),
+    );
+    harness.get_by_label("Compressor sidechain: none").click();
+    harness.run();
+    harness.get_by_label(&source_name).click();
+    harness.run();
+    let set: Vec<_> = harness.state().iter().filter(|a| a.id == "device.setKey").cloned().collect();
+    assert_eq!(set.len(), 1, "{:?}", harness.state());
+    assert_eq!((&set[0].params["track"], &set[0].params["source"]), (&json!(1), &json!(2)));
+
+    // Keyed: the button says from where, and the source's Sidechain to has it ticked.
+    let source = project.track(TrackId(2)).and_then(|t| t.channel).unwrap();
+    project.channel_mut(reader).unwrap().devices[0].inputs =
+        vec![suhina_engine::model::DeviceInput::key(source, suhina_engine::model::TapPoint::PostFader)];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let key = chain.devices[0].sidechain.as_ref().and_then(|s| s.key.clone()).unwrap();
+    assert_eq!((key.track, key.tap, key.gain_db), (TrackId(2), suhina_engine::model::TapPoint::PostFader, 0.0));
+    let readers = crate::interaction::menus::key_readers(&project);
+    let compressor = readers.iter().find(|r| r.track == TrackId(1)).unwrap();
+    assert_eq!((compressor.device, compressor.source), (0, Some(TrackId(2))));
+    assert!(compressor.refused.contains(&TrackId(1)), "its own track is no source");
+}
+
+/// A device's menu renames it: the name typed in its field, applied with Enter, is one
+/// `device.rename`; Enter on the unchanged name sends nothing.
+#[test]
+fn a_devices_menu_renames_it() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let at = crate::detail::detail_view::DeviceAt(vec![2]);
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(300.0, 300.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            crate::interaction::menus::device_menu(ui, TrackId(3), &at, None, true, "Utility", None, actions);
+        },
+        Vec::new(),
+    );
+    harness.get_by_label("Rename Utility").click();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().iter().all(|a| a.id != "device.rename"), "{:?}", harness.state());
+    harness.get_by_label("Rename Utility").click();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.get_by_label("Rename Utility").type_text("Source level");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let renamed: Vec<_> = harness.state().iter().filter(|a| a.id == "device.rename").collect();
+    assert_eq!(renamed.len(), 1, "{:?}", harness.state());
+    assert_eq!(renamed[0].params, json!({ "track": 3, "device": 2, "name": "Source level" }));
+}
+
+/// A track's Sidechain to has a search field over a list that scrolls: typed words keep the
+/// devices whose "Track › Device" has them all, and a pick runs `device.setKey` from this track.
+#[test]
+fn sidechain_to_searches_the_keyed_devices() {
+    use crate::interaction::menus::{KeyReader, TrackMenu, track_menu};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let readers: Vec<KeyReader> = (0..10)
+        .map(|i| KeyReader {
+            track: TrackId(10 + i),
+            device: 0,
+            label: format!("{} › Compressor", if i == 7 { "Bass".to_string() } else { format!("Pad {i}") }),
+            source: None,
+            refused: vec![TrackId(10 + i)],
+        })
+        .collect();
+    let mut harness = Harness::builder().allow_missing_glyphs().with_size(egui::vec2(700.0, 600.0)).build_ui_state(
+        |ui, actions: &mut Vec<Action>| {
+            let menu = TrackMenu {
+                track: TrackId(1),
+                name: "Kick",
+                color: suhina_engine::model::Rgb(200, 100, 50),
+                is_group: false,
+                is_return: false,
+                selection: &[],
+                into: &[],
+                out: None,
+                midi: None,
+                midi_out: None,
+                audio: None,
+                tracks_copied: false,
+                key_readers: &readers,
+                frozen: Some(false),
+                freeze_with: &[],
+            };
+            // Inside a right-click menu, as the views open it.
+            ui.button("Kick").context_menu(|ui| track_menu(ui, &menu, actions));
+        },
+        Vec::new(),
+    );
+    harness.run();
+    harness.get_by_label("Kick").click_secondary();
+    harness.run();
+    harness.get_by_label("Sidechain to").hover();
+    harness.run();
+    harness.run();
+    assert!(harness.query_by_label("Pad 3 › Compressor").is_some(), "every device is listed");
+    harness.get_by_label("Search devices").type_text("bass");
+    harness.run();
+    harness.run();
+    assert!(harness.query_by_label("Pad 3 › Compressor").is_none(), "the others are filtered out");
+    harness.get_by_label("Bass › Compressor").click();
+    harness.run();
+    let set: Vec<_> = harness.state().iter().filter(|a| a.id == "device.setKey").cloned().collect();
+    assert_eq!(set.len(), 1, "{:?}", harness.state());
+    assert_eq!((&set[0].params["track"], &set[0].params["source"]), (&json!(17), &json!(1)));
+}
+
+/// A device's knob in semitones (the Pitch MIDI effect's Pitch and Range), clicked, steps a
+/// semitone with an arrow key and an octave with Shift; a knob in other units keeps its step.
+#[test]
+fn a_semitone_knob_steps_an_octave_with_shift() {
+    let knob_of = |unit: &str| GraphParameter {
+        text: String::new(),
+        default: 0.0,
+        control: suhina_device_sdk::ParameterControl::Knob,
+        unit: unit.into(),
+        id: "pitch".into(),
+        name: "Pitch".into(),
+        min: -128.0,
+        max: 128.0,
+        value: 0.0,
+        ui: suhina_device_sdk::ParameterUi::default(),
+    };
+    for (unit, wanted) in [("st", [1.0, 13.0]), ("", [2.56, 5.12])] {
+        let parameter = knob_of(unit);
+        let mut harness =
+            egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(80.0, 80.0)).build_ui_state(
+                move |ui, value: &mut f64| {
+                    let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(40.0));
+                    let _ = parameters::knob(ui, &parameter, rect, None, None, value);
+                },
+                0.0,
+            );
+        harness.run();
+        let center = Pos2::new(30.0, 30.0);
+        harness.hover_at(center);
+        harness.drag_at(center);
+        harness.drop_at(center);
+        harness.run();
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run();
+        assert!((*harness.state() - wanted[0]).abs() < 1e-9, "{unit:?}: an arrow: {}", harness.state());
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowUp);
+        harness.run();
+        assert!((*harness.state() - wanted[1]).abs() < 1e-9, "{unit:?}: Shift and an arrow: {}", harness.state());
+    }
+}
+
+/// A device's on/off parameter draws its tick box in the middle of its cell, as the device's
+/// panel places it.
+#[test]
+fn a_toggle_parameter_s_tick_box_is_in_the_middle_of_its_cell() {
+    use super::parameters::parameter_widget;
+    use suhina_device_sdk::{ParameterControl, ParameterUi};
+    let parameter = GraphParameter {
+        text: String::new(),
+        default: 0.0,
+        control: ParameterControl::Toggle,
+        unit: String::new(),
+        id: "on".into(),
+        name: "On".into(),
+        min: 0.0,
+        max: 1.0,
+        value: 1.0,
+        ui: ParameterUi::default(),
+    };
+    let cell = egui::Rect::from_min_size(Pos2::new(40.0, 20.0), egui::Vec2::new(120.0, 30.0));
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let mut value = 1.0;
+    let mut hit = None;
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        hit = Some(parameter_widget(ui, &parameter, cell, None, None, &mut value).rect);
+    });
+    output.textures_delta.clear();
+    // The mark: the 11-point square drawn for it.
+    let mark = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if (rect.rect.width() - 11.0).abs() < 0.01 => Some(rect.rect),
+            _ => None,
+        })
+        .unwrap();
+    assert!((mark.center().x - cell.center().x).abs() < 0.5, "{mark:?} in {cell:?}");
+    assert!((mark.center().y - cell.center().y).abs() < 0.5, "{mark:?} in {cell:?}");
+    assert!(hit.unwrap().contains(mark.center()));
+}
+
+/// The chain's scroll bar takes the pointer as a scroll area's does: a drag on it moves the chain
+/// with the pointer, and a click in its track brings the thumb there. A bar only painted, or one
+/// under the panels, takes no press (#867).
+#[test]
+fn the_chain_scroll_bar_is_clicked_and_dragged() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices =
+        (0..4).map(|i| Device::new(format!("Scroll {i}"), DeviceKind::Builtin("utility".into()))).collect();
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness =
+        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, device_row_height())).build_ui(|ui| {
+            show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+        });
+    harness.run_steps(3);
+    // The chain's scroll is its own state, moved by the bar and read back by the view.
+    let offset = |harness: &Harness| {
+        harness.ctx.data(|d| d.get_temp::<f32>(egui::Id::unique(("chain-scroll", 1u64)))).unwrap_or(0.0)
+    };
+    assert_eq!(offset(&harness), 0.0);
+    // The thumb is at the bar's left end: drag it to the right, and the chain follows.
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    let from = egui::pos2(bar.left() + 2.0, bar.center().y);
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    for x in [20.0, 60.0, 100.0] {
+        harness.hover_at(from + egui::vec2(x, 0.0));
+        harness.step();
+    }
+    harness.drop_at(from + egui::vec2(100.0, 0.0));
+    harness.run();
+    let dragged = offset(&harness);
+    assert!(dragged > 20.0, "a drag moves the chain: {dragged}");
+    // A click in the track, left of the thumb, brings the thumb to the pointer.
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    let at = egui::pos2(bar.left() + 2.0, bar.center().y);
+    harness.hover_at(at);
+    harness.step();
+    harness.drag_at(at);
+    harness.drop_at(at);
+    harness.run();
+    let clicked = offset(&harness);
+    assert!(clicked < dragged - 20.0, "a click moves the chain back: {dragged} to {clicked}");
+}
+
+/// A bar narrower than a thumb's least width has nowhere for the thumb to travel: a press keeps
+/// the chain where it is, rather than jumping it to an end.
+#[test]
+fn a_chain_scroll_bar_with_no_travel_keeps_the_chain_where_it_is() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices =
+        (0..2).map(|i| Device::new(format!("Narrow {i}"), DeviceKind::Builtin("utility".into()))).collect();
+    let detail = build(&project, Some(TrackId(1)), None);
+    let mut harness =
+        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(20.0, device_row_height())).build_ui(|ui| {
+            show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new());
+        });
+    harness.run_steps(3);
+    let offset = |harness: &Harness| {
+        harness.ctx.data(|d| d.get_temp::<f32>(egui::Id::unique(("chain-scroll", 1u64)))).unwrap_or(0.0)
+    };
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    harness.hover_at(bar.center());
+    harness.step();
+    harness.drag_at(bar.center());
+    harness.drop_at(bar.center());
+    harness.run();
+    assert_eq!(offset(&harness), 0.0, "a thumb that fills the bar leaves the scroll alone");
+}
+
+/// A press on the chain's scroll bar does not pick the device panel it lies over: the bar is the
+/// view's, not the panel's. A press on the panel just above the bar still picks that device.
+#[test]
+fn a_press_on_the_chain_scroll_bar_picks_no_device() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices =
+        (0..4).map(|i| Device::new(format!("Bar {i}"), DeviceKind::Builtin("utility".into()))).collect();
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let first = chain.devices[0].at.clone();
+    let detail = Detail::Devices(chain);
+    let mut harness =
+        Harness::builder().allow_missing_glyphs().with_size(egui::vec2(600.0, device_row_height())).build_ui_state(
+            move |ui, pressed: &mut Option<(TrackId, DeviceAt)>| {
+                *pressed = show_row(ui, &detail, &[], &mut Vec::new(), &mut Vec::new()).pressed;
+            },
+            None,
+        );
+    harness.run_steps(3);
+    let bar = harness.get_by_label("Device chain scroll bar").rect();
+    let panel = harness.get_by_label("Device Bar 0").rect();
+    let x = panel.left() + 20.0;
+    // Just above the bar, inside the first panel, the press picks that device.
+    let at_panel = egui::pos2(x, bar.top() - 2.0);
+    harness.hover_at(at_panel);
+    harness.step();
+    harness.drag_at(at_panel);
+    harness.step();
+    assert_eq!(*harness.state(), Some((TrackId(1), first)), "a press on the panel picks it");
+    harness.drop_at(at_panel);
+    harness.run();
+    // The bar lies over the panels' bottom edge: a press there is the bar's, not a panel's.
+    let at_bar = egui::pos2(x, bar.center().y);
+    harness.hover_at(at_bar);
+    harness.step();
+    harness.drag_at(at_bar);
+    harness.step();
+    assert_eq!(*harness.state(), None, "a press on the bar picks no device");
+    harness.drop_at(at_bar);
+    harness.run();
+}
+
+/// A newly picked device is scrolled into view only as far as it needs: a panel that shows whole
+/// keeps the scroll; one past the right edge brings its right edge in; one before the left edge,
+/// or one wider than the area, brings its left edge to the start.
+#[test]
+fn a_picked_device_is_scrolled_into_view() {
+    // The area is 600 wide, scrolled 100 in.
+    assert_eq!(reveal(100.0, 200.0, 200.0, 600.0), 100.0, "shown whole");
+    assert_eq!(reveal(100.0, 900.0, 300.0, 600.0), 600.0, "past the right edge");
+    assert_eq!(reveal(100.0, 40.0, 200.0, 600.0), 40.0, "before the left edge");
+    assert_eq!(reveal(100.0, 900.0, 800.0, 600.0), 900.0, "wider than the area");
+}
+
+/// A device's on switch is a power symbol in its ink: a ring open at the top and a stroke from
+/// the top down into its middle, both inside the switch.
+#[test]
+fn the_on_switch_is_a_power_symbol() {
+    let ctx = egui::Context::default();
+    let rect = egui::Rect::from_min_size(Pos2::new(10.0, 10.0), egui::Vec2::splat(11.0));
+    let ink = egui::Color32::from_rgb(40, 200, 90);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| paint_power(ui.painter(), rect, ink));
+    output.textures_delta.clear();
+    let shapes: Vec<&egui::Shape> = output.shapes.iter().map(|s| &s.shape).collect();
+    let ring = shapes.iter().find_map(|s| match s {
+        egui::Shape::Path(path) => Some(path),
+        _ => None,
+    });
+    let ring = ring.expect("the ring");
+    assert!(!ring.closed, "open at the top");
+    assert!(ring.points.iter().all(|p| rect.expand(0.5).contains(*p)), "inside the switch");
+    assert!(
+        ring.points.iter().all(|p| p.y > rect.top() + 1.0 || (p.x - rect.center().x).abs() > 2.0),
+        "no ring at the top"
+    );
+    let stroke = shapes.iter().find_map(|s| match s {
+        egui::Shape::LineSegment { points, stroke } => Some((points, stroke)),
+        _ => None,
+    });
+    let (points, stroke) = stroke.expect("the stroke down");
+    assert_eq!(stroke.color, ink);
+    assert_eq!(points[0].x, points[1].x, "upright");
+    assert_eq!(points[1], rect.center(), "down into the middle");
+}
+
+/// A device folded to a strip (#1082): a thin strip in the row with its switch and name, no
+/// panel; a double-click on it opens the panel again, and a double-click on an open panel's
+/// header folds it, one elsewhere in the panel does not.
+#[test]
+fn a_device_folds_to_a_strip_and_a_double_click_opens_it() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    let mut project = demo_project();
+    project.channels[0].devices = vec![
+        Device::new("Utility", DeviceKind::Builtin("utility".into())),
+        Device::new("Second", DeviceKind::Builtin("utility".into())),
+    ];
+    project.assign_ids().unwrap();
+    let first = project.channels[0].devices[0].id;
+    project.collapsed_devices = vec![first];
+    let Detail::Devices(chain) = build(&project, Some(TrackId(1)), None) else { panic!() };
+    let detail = Detail::Devices(chain);
+    // Frames close enough together for two clicks to be a double-click.
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(egui::vec2(1200.0, 260.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(60)
+        .build_ui_state(
+            move |ui, actions: &mut Vec<Action>| {
+                show_row(ui, &detail, &[], actions, &mut Vec::new());
+            },
+            Vec::new(),
+        );
+    harness.run();
+    let strip = harness.get_by_label("Device Utility").rect();
+    assert!(strip.width() < 40.0, "a strip, not a panel: {strip:?}");
+    assert!(harness.query_by_label("Bypass Utility").is_some(), "its switch stays");
+    assert_eq!(harness.query_all_by_label("Gain").count(), 1, "its controls are folded away, the open one's shown");
+    let panel = harness.get_by_label("Device Second").rect();
+    assert!(panel.left() > strip.right(), "the next device beside the strip");
+    // A double-click on the strip opens it.
+    double_click(&mut harness, strip.center() + egui::vec2(0.0, 40.0));
+    let open = harness.state().iter().any(|a| {
+        a.id == "device.setCollapsed" && a.params["collapsed"] == json!(false) && a.params["device"] == json!(0)
+    });
+    assert!(open, "{:?}", harness.state());
+    // A double-click on an open panel's body does not fold it; one on its header does.
+    harness.state_mut().clear();
+    double_click(&mut harness, panel.center() + egui::vec2(0.0, 40.0));
+    assert!(!harness.state().iter().any(|a| a.id == "device.setCollapsed"), "the body leaves it open");
+    let name = harness.get_by_label("Bypass Second").rect();
+    double_click(&mut harness, egui::pos2(panel.center().x, name.center().y));
+    let folded = harness.state().iter().any(|a| {
+        a.id == "device.setCollapsed" && a.params["collapsed"] == json!(true) && a.params["device"] == json!(1)
+    });
+    assert!(folded, "{:?}", harness.state());
+}
+
+/// A folded strip's name sits in the middle of the room under its switch, across and along the
+/// strip; a name as long as the room starts at its bottom and ends at its top.
+#[test]
+fn a_folded_strips_name_is_centered_under_its_switch() {
+    let room = Rect::from_min_max(Pos2::new(0.0, 30.0), Pos2::new(20.0, 230.0));
+    // 40 points long, 12 high: from 150 up to 110, the middle of 30..230.
+    let at = strip_name_origin(room, Vec2::new(40.0, 12.0));
+    assert_eq!(at, Pos2::new(4.0, 150.0));
+    // As long as the room: never above its top.
+    let at = strip_name_origin(room, Vec2::new(200.0, 12.0));
+    assert_eq!(at.y, 230.0);
+    let at = strip_name_origin(room, Vec2::new(260.0, 12.0));
+    assert_eq!(at.y, 290.0, "the clip cuts what would not fit");
+}

@@ -1,0 +1,215 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Keyboard shortcuts and launch keys: what a key does in the window.
+
+use super::*;
+
+impl App {
+    /// Keys mapped to slots, scenes and stop buttons, and the keys of the mapping mode, before
+    /// the shortcuts see them: only while the Launcher view is shown and nothing else has the
+    /// keyboard (`docs/spec/ui-session-view.md` › Launch keys). A key held when that ends, or
+    /// when the window loses focus, is released.
+    pub(super) fn launch_keys(&mut self, ui: &Ui, actions: &mut Vec<Action>) {
+        let dialog = self.project_dialog.is_some()
+            || self.save_prompt.is_some()
+            || self.export_dialog.is_some()
+            || self.unsaved_prompt.is_some()
+            || self.ara_prompt.is_some()
+            || self.group_removal.is_some()
+            || self.unfreeze.is_some()
+            || self.missing.open
+            || !self.agent_asks.is_empty();
+        let session_view = self.shown == View::Session && !self.sample_map.view.large;
+        // A clicked slot or button keeps the focus; only a text field takes the keys away.
+        let focused = session_view
+            && !dialog
+            && !(self.settings_open && !self.page.window)
+            && !ui.ctx().text_edit_focused()
+            && !self.color_window_owns_keyboard(ui.ctx());
+        let lost = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))));
+        let Some(project) = self.projects.active().and_then(|id| self.projects.get(id)).map(Session::project) else {
+            return;
+        };
+        let keys = &mut self.view.launch_keys;
+        if !focused || lost {
+            keys.release_all(project, actions);
+        }
+        if !session_view && keys.mode.on {
+            keys.toggle_mode();
+        }
+        if !focused {
+            return;
+        }
+        let events = ui.input(|i| crate::session::launch_keys::key_events(&i.events));
+        let mut taken = Vec::new();
+        for (index, event) in events {
+            if keys.handle(project, &event, actions) == crate::session::launch_keys::Outcome::Taken {
+                taken.push(index);
+            }
+        }
+        if !taken.is_empty() {
+            ui.input_mut(|i| {
+                let mut index = 0;
+                i.events.retain(|_| {
+                    let keep = !taken.contains(&index);
+                    index += 1;
+                    keep
+                });
+            });
+        }
+    }
+
+    /// Turns the mapping mode on (showing the Launcher view) or off.
+    pub(super) fn toggle_mapping_mode(&mut self) {
+        let keys = &mut self.view.launch_keys;
+        keys.toggle_mode();
+        if keys.mode.on {
+            self.shown = View::Session;
+            self.close_large_map();
+            self.status = Status::Hint(
+                "Mapping keys: click a slot, a scene or a stop button, then press a key. Delete removes, Escape leaves"
+                    .into(),
+            );
+        } else {
+            self.status = Status::Hint("Mapping keys off".into());
+        }
+    }
+
+    /// Whether a dialog is open that the keymap's actions wait for: their keys, in either
+    /// window, and the menu bar's items do nothing meanwhile.
+    pub(super) fn dialog_holds_actions(&self) -> bool {
+        self.project_dialog.is_some()
+            || self.save_prompt.is_some()
+            || self.export_dialog.is_some()
+            || self.unsaved_prompt.is_some()
+            || self.ara_prompt.is_some()
+            || self.group_removal.is_some()
+            || self.unfreeze.is_some()
+            || self.missing.open
+            || self.audio_reset_shown
+            || self.about_open
+            || self.theme_import.is_some()
+            || !self.agent_asks.is_empty()
+            || self.updates.open
+    }
+
+    /// Runs the actions whose keys were pressed (the keymap), unless a text field has the
+    /// keyboard or Settings is waiting for a key to bind.
+    pub(super) fn shortcuts(&mut self, ui: &Ui, actions: &mut Vec<Action>) {
+        // A drag in the Arrangement let go of while the Launcher view is shown ends then (#1158).
+        // Escape lets go of a drag under way in the Arrangement, doing nothing its release would
+        // have done. That press is the drag's alone: it does not count toward Escape twice
+        // or run another key's action. A value control holding the keys still sees it, and lets
+        // them go.
+        if self.shown != View::Arrangement {
+            self.arrangement.settle_gesture(ui.input(|i| i.pointer.any_down()));
+        }
+        if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)))) {
+            self.arrangement.lose_focus();
+        }
+        if self.arrangement.gesture_under_way() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.arrangement.cancel_gesture();
+            // The widget's own drag ends too: a value control gives the pointer back, and a clip
+            // held is carried nowhere.
+            ui.ctx().stop_dragging();
+            if !widgets::value_active(ui.ctx()) {
+                ui.input_mut(|i| {
+                    i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }))
+                });
+            }
+        }
+        // A prompt waiting on a stored edit (the ARA one) included: a key that changed the
+        // project meanwhile would leave that edit naming what is gone.
+        if ui.ctx().egui_wants_keyboard_input()
+            || self.color_window_owns_keyboard(ui.ctx())
+            || self.dialog_holds_actions()
+            || (self.settings_open && self.page.capture.is_some())
+            || widgets::value_active(ui.ctx())
+        {
+            return;
+        }
+        // With the computer keyboard on, its keys play notes and run no shortcut (#944).
+        self.typing_keys(ui);
+        // A row of the browser pressed last: the arrows move through its list.
+        if self.browser_part > 0.001 {
+            crate::browser::browser_view::list_keys(ui, &mut self.browser);
+        }
+        // The piano roll's right-click menu holds the keys while it is open: Escape closes it,
+        // and only it (the piano roll's own Escape would clear the selection and leave the menu
+        // open), and no shortcut acts behind it.
+        if self.piano_roll.menu_open() {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.piano_roll.close_menu(ui.ctx());
+            }
+            return;
+        }
+        // Escape twice in a row (the focus mode, › Pulled to the top), seen before the piano
+        // roll's Escape takes the key.
+        self.escape_twice = self.double_escape(ui);
+        // The piano roll's own keys only while it has the keyboard; the selected slot's keys
+        // only while it does not, as the two share keys.
+        let notes = self.piano_roll.focused || self.audio_editor_has_keyboard();
+        let pressed = ui.input_mut(|i| {
+            self.keymap.pressed(i, |id| {
+                if notes {
+                    !crate::settings::keymap::not_in_piano_roll(id)
+                } else {
+                    !crate::settings::keymap::piano_roll_only(id)
+                }
+            })
+        });
+        // The window reports Ctrl+V only while the system clipboard holds text
+        // (`keymap::clipboard_keys`): the copy and cut commands that ran put a line there
+        // (`App::run`, `clipboard_line`), so a key that copied nothing (the audio editor holding
+        // the keys, nothing selected, a command refused) leaves the clipboard as it was.
+        for action in pressed {
+            self.do_action(&action, actions);
+        }
+    }
+}
+
+/// The shortcuts pressed in plug-in editor windows (`shortcut_key`), put in this frame's input
+/// as the keys they are, so the key map runs them as if they had been pressed in the window: the
+/// window never sees a key pressed in another process's window. A key the key map has no name
+/// for is passed over.
+pub(super) fn editor_shortcuts(ctx: &egui::Context, presses: Vec<suhina_plugins::protocol::ShortcutPress>) {
+    let events: Vec<egui::Event> = presses
+        .into_iter()
+        .filter_map(|press| {
+            let key = egui::Key::from_name(&press.key)?;
+            let modifiers = egui::Modifiers {
+                alt: press.alt,
+                ctrl: press.ctrl,
+                shift: press.shift,
+                mac_cmd: false,
+                command: press.ctrl,
+            };
+            Some(egui::Event::Key { key, physical_key: None, pressed: true, repeat: press.repeat, modifiers })
+        })
+        .collect();
+    if !events.is_empty() {
+        ctx.input_mut(|i| i.events.extend(events));
+    }
+}
+
+/// Keys are the shortcuts' (Tab switches the view, the arrows move the selection): egui's own
+/// keyboard focus, which Tab and the arrows move from widget to widget, is kept to text fields.
+/// A button that held it would also make every shortcut wait, as if the user were typing.
+/// A control a screen reader focuses keeps it for the frame it asked in, so that the frame can
+/// scroll it into view (egui 0.37 hands that focus over before the frame, not as the control is
+/// drawn).
+pub(super) fn keys_for_shortcuts(ctx: &egui::Context) {
+    let focused = ctx.memory(|m| m.focused());
+    let typing = focused.is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
+    let asked =
+        focused.is_some_and(|id| ctx.input(|i| i.has_accesskit_action_request(id, egui::accesskit::Action::Focus)));
+    if !typing && !asked {
+        ctx.memory_mut(|m| {
+            m.move_focus(egui::FocusDirection::None);
+            if let Some(id) = focused {
+                m.surrender_focus(id);
+            }
+        });
+    }
+}

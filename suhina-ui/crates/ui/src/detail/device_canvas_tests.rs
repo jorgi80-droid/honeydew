@@ -1,0 +1,3393 @@
+// Copyright (C) 2026 The Suhina contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+
+#[test]
+fn sampler_mode_icons_have_distinct_geometry_and_keep_their_captions() {
+    let context = egui::Context::default();
+    for label in ["Sample", "Slice", "Grain"] {
+        let mut output = context.run_ui(Default::default(), |ui| {
+            crate::kit::theme::install(ui.ctx());
+            let el = crate::kit::element::BUTTON.enter();
+            paint_sample_mode(
+                ui.painter(),
+                &el,
+                Rect::from_min_size(Pos2::new(10., 10.), Vec2::new(60., 46.)),
+                label,
+                true,
+                crate::kit::skin::State::Normal,
+                widget_palette(),
+            );
+        });
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == label)));
+        match label {
+            // A wave between two bars, a strip cut in three, scattered grains.
+            "Sample" => {
+                assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(p) if p.points.len() == 25)));
+                assert_eq!(
+                    output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::LineSegment { .. })).count(),
+                    2
+                );
+            }
+            "Slice" => assert!(output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(_))).count() >= 3),
+            _ => assert_eq!(output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Circle(_))).count(), 7),
+        }
+    }
+}
+
+#[test]
+fn sample_zoom_keeps_the_source_point_under_the_pointer() {
+    let field = Rect::from_min_size(Pos2::new(70., 24.), Vec2::new(832., 110.));
+    let view = SampleView { start: 0.2, span: 0.5 };
+    let anchor = field.left() + field.width() * 0.7;
+    let zoomed = view.zoomed(anchor, 2., field, 48000);
+    assert!((view.point(anchor, field) - zoomed.point(anchor, field)).abs() < 1e-7);
+    assert_eq!(zoomed.span, 0.25);
+    assert_eq!(zoomed.zoomed(anchor, 0., field, 48000), zoomed);
+    assert_eq!(zoomed.zoomed(anchor, f32::NAN, field, 48000), zoomed);
+}
+
+#[test]
+fn sample_pan_and_zoom_stay_inside_the_file() {
+    let field = Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 110.));
+    let view = SampleView { start: 0.25, span: 0.5 };
+    assert_eq!(view.panned(1e6, field).start, 0.);
+    assert_eq!(view.panned(-1e6, field).start, 0.5);
+    assert_eq!(view.zoomed(400., 0.01, field, 48000), SampleView::default());
+    assert_eq!(view.zoomed(400., 1e9, field, 1), SampleView::default());
+}
+
+#[test]
+fn a_device_control_is_drawn_and_clicked_where_the_sdk_lays_it_out() {
+    // A theme no longer places a device's controls (#1453): they keep the SDK's layout until #1009.
+    let canvas = Arc::new(DeviceUi {
+        size: [240.0, 120.0],
+        controls: vec![CustomControl {
+            id: "enabled".into(),
+            name: "Enabled".into(),
+            tooltip: String::new(),
+            bounds: [20.0, 20.0, 40.0, 20.0],
+            widget: Some(Widget::Button { label: "On".into(), off_label: None, indicator: false }),
+            visible_when: None,
+            gesture: UiGesture::Toggle,
+            x: None,
+            y: Some(UiBinding::new("enabled")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let parameters = [GraphParameter { value: 0.0, ..parameter("enabled", false) }];
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(240.0, 120.0)),
+            &canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut Vec::new(),
+        )
+    });
+    output.textures_delta.clear();
+    let expected = Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::new(40.0, 20.0));
+    assert!(
+        output.shapes.iter().any(
+            |shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.rect == expected && rect.brush.is_some())
+        )
+    );
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "On" && expected.contains(text.pos))));
+    let actions = click(&canvas, &parameters, expected.center());
+    assert!(actions.iter().any(|action| action.id == "device.setParam" && action.params["param"] == "enabled"));
+    assert!(click(&canvas, &parameters, egui::pos2(120.0, 70.0)).is_empty());
+}
+
+#[test]
+fn sdk_knob_and_button_use_theme_svg_without_changing_parameter_commands() {
+    let control = |id: &str, widget: Widget, x: f32, gesture| CustomControl {
+        id: id.into(),
+        name: id.into(),
+        tooltip: String::new(),
+        bounds: [x, 0.0, 40.0, 40.0],
+        widget: Some(widget),
+        visible_when: None,
+        gesture,
+        x: None,
+        y: Some(UiBinding::new(id)),
+        drawing: Vec::new(),
+    };
+    let canvas = Arc::new(DeviceUi {
+        size: [100.0, 60.0],
+        controls: vec![
+            control("amount", Widget::Knob { label: "Amount".into() }, 0.0, UiGesture::Drag),
+            control(
+                "enabled",
+                Widget::Button { label: "On".into(), off_label: None, indicator: false },
+                50.0,
+                UiGesture::Toggle,
+            ),
+        ],
+        ..Default::default()
+    });
+    let parameters = [parameter("amount", false), parameter("enabled", false)];
+    let svg = |fill: &str| {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\"><rect width=\"20\" height=\"20\" fill=\"{fill}\"/></svg>"
+        )
+    };
+    let skin = crate::kit::skin::Skin {
+        assets: [("knob.body".into(), svg("#12AB34")), ("button".into(), svg("#AB1234"))].into(),
+        css: Some(Arc::from(
+            "device-panel knob { color:rgb(120 40 180); font-size:17px; } device-panel button {background:linear-gradient(90deg,red,blue);border-radius:6px;}",
+        )),
+        ..Default::default()
+    };
+    crate::kit::skin::configure(&skin);
+    let ctx = egui::Context::default();
+    let mut actions = Vec::new();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 60.0)),
+            &canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut actions,
+        )
+    });
+    let colors: Vec<_> = output
+        .textures_delta
+        .set
+        .values()
+        .flat_map(|d| d.iter())
+        .flat_map(|delta| match &delta.image {
+            egui::ImageData::Color(image) => image.pixels.iter().copied(),
+        })
+        .collect();
+    assert!(colors.contains(&Color32::from_rgb(0x12, 0xAB, 0x34)));
+    assert!(colors.contains(&Color32::from_rgb(0xAB, 0x12, 0x34)));
+    let button = Rect::from_min_size(Pos2::new(50.0, 0.0), Vec2::splat(40.0));
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Rect(rect) if rect.rect == button && rect.brush.is_some() && rect.corner_radius.nw == 6)));
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Mesh(mesh) if mesh.calc_bounds() == button && mesh.vertices.len() > 4)));
+    assert!(actions.is_empty(), "painting artwork must not edit parameters");
+    let label = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Amount" => text.galley.job.sections.first(),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(label.format.font_id.size, 17.0);
+    assert_eq!(label.format.color, Color32::from_rgb(120, 40, 180));
+    output.textures_delta.clear();
+    let actions = click(&canvas, &parameters, Pos2::new(70.0, 20.0));
+    assert!(actions.iter().any(|action| action.id == "device.setParam" && action.params["param"] == "enabled"));
+    crate::kit::skin::configure(&crate::kit::skin::Skin::default());
+}
+/// A dial's pointer over the device's own dark face stays readable when the theme's text is dark
+/// too (a light theme): it takes the ink that reads on the face, not the theme's text color.
+#[test]
+fn a_dials_pointer_reads_on_the_devices_own_face_whatever_the_themes_text() {
+    let face = suhina_device_sdk::ui::ImageAsset::from_bytes(
+        "face",
+        include_bytes!("../../../../devices/nam-amp-modeler/panel/knob.png"),
+    )
+    .unwrap();
+    let (pixels, size) = face.decode_rgba().unwrap();
+    let fill = face_color(&pixels, size).unwrap();
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 52.0],
+        assets: vec![face],
+        controls: vec![CustomControl {
+            id: "gain".into(),
+            name: "gain".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 60.0, 52.0],
+            widget: Some(Widget::Dial {
+                label: String::new(),
+                decimals: 1,
+                format: Default::default(),
+                image: Some("face".into()),
+                readout: None,
+            }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("gain")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let parameters = [parameter("gain", false)];
+    let pointer = |text: Color32| {
+        let ctx = egui::Context::default();
+        // The sheet's variables: the canvas's text color reads `--text-primary`, a knob's own
+        // `color` `--text-hint` (base.css), which the dial's line takes.
+        crate::kit::theme::use_colors(
+            &ctx,
+            &[("text-primary".to_owned(), text), ("text-hint".to_owned(), text)].into(),
+        );
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _frame = crate::kit::native_css::frame(ui);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(60.0, 52.0)),
+                &canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            )
+        });
+        crate::kit::theme::use_colors(&ctx, &crate::kit::theme::Colors::new());
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+                _ => None,
+            })
+            .expect("the pointer is drawn")
+    };
+    for text in [Color32::from_rgb(20, 20, 24), Color32::from_rgb(236, 232, 225)] {
+        let ink = pointer(text);
+        let contrast = crate::kit::theme::text_contrast(ink, fill);
+        assert!(contrast >= 3.0, "with text {text:?} the pointer is {ink:?} on {fill:?}, contrast {contrast}");
+    }
+}
+
+/// A face's color is the mean of the opaque pixels in its middle; the transparent corners and the
+/// rim do not count.
+#[test]
+fn a_faces_color_is_its_middles_opaque_mean() {
+    // 8 × 8: a white rim, a red middle out to 62% of the half-size (a radius of 2.48).
+    let mut pixels = vec![255u8; 8 * 8 * 4];
+    for (i, px) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i % 8) as f32 + 0.5 - 4.0, (i / 8) as f32 + 0.5 - 4.0);
+        if x * x + y * y <= 2.48 * 2.48 {
+            *px = [200, 10, 10, 255];
+        }
+    }
+    assert_eq!(face_color(&pixels, [8, 8]), Some(Color32::from_rgb(200, 10, 10)));
+    assert_eq!(face_color(&[0; 16 * 4], [4, 4]), None, "a transparent image has no face color");
+}
+
+/// A token drawing in a translucent theme color keeps the theme's alpha, times its own (#1235).
+#[test]
+fn a_translucent_theme_color_in_a_token_drawing_keeps_its_alpha() {
+    let canvas = Arc::new(DeviceUi {
+        size: [100.0, 60.0],
+        layers: vec![
+            Draw::rect([0.0, 0.0, 40.0, 20.0], [3, 1, 4, 255]),
+            Draw::rect([0.0, 30.0, 40.0, 20.0], [3, 1, 4, 128]),
+        ],
+        ..Default::default()
+    });
+    let ctx = egui::Context::default();
+    let faint = Color32::from_rgba_unmultiplied(255, 255, 255, 0x14);
+    crate::kit::theme::use_colors(&ctx, &[("border".to_owned(), faint)].into());
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        // The canvas reads its colors from the sheet, whose variables the color map sets.
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 60.0)),
+            &canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &[],
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut Vec::new(),
+        )
+    });
+    crate::kit::theme::use_colors(&ctx, &crate::kit::theme::Colors::new());
+    output.textures_delta.clear();
+    let fill = |at: Rect| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.rect == at => Some(rect.fill),
+            _ => None,
+        })
+    };
+    let whole = fill(Rect::from_min_size(Pos2::ZERO, Vec2::new(40.0, 20.0)));
+    assert_eq!(whole, Some(faint), "the drawing's full alpha keeps the theme's");
+    let half = fill(Rect::from_min_size(Pos2::new(0.0, 30.0), Vec2::new(40.0, 20.0)));
+    assert_eq!(half, Some(Color32::from_rgba_unmultiplied(255, 255, 255, 10)), "half of the theme's alpha");
+}
+/// A translucent token keeps its exact RGB until the drawing's alpha is applied: rounding it
+/// through a premultiplied color first would tint a faint dark color.
+#[test]
+fn a_token_takes_the_drawings_alpha_without_rounding_its_color_twice() {
+    assert_eq!(with_alpha([7, 0, 0, 0x14], 128), Color32::from_rgba_unmultiplied(7, 0, 0, 10));
+    assert_eq!(with_alpha([200, 100, 50, 255], 255), Color32::from_rgb(200, 100, 50));
+}
+#[test]
+fn sample_markers_have_one_solid_color_without_an_outline() {
+    let context = egui::Context::default();
+    let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+        sample_marker(&ui.ctx().layer_painter(egui::LayerId::background()), 20., 10., 80., marker_color());
+    });
+    let strokes: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::LineSegment { stroke, .. } => Some(*stroke),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strokes, vec![Stroke::new(2., marker_color())]);
+    output.textures_delta.clear();
+}
+
+#[test]
+fn waveform_zoom_reads_only_the_visible_end_of_a_long_source() {
+    let mut samples = vec![0.; 200000];
+    samples[199998] = 0.75;
+    samples[199999] = -0.5;
+    let audio = suhina_engine::AudioData { sample_rate: 48000, channels: 2, samples };
+    let peaks = visible_sample_peaks(&audio, (99999, 100001));
+    assert_eq!(peaks.len(), 1024);
+    assert!(peaks.iter().all(|v| *v == 0.75));
+    assert!(visible_sample_peaks(&audio, (100000, 100000)).iter().all(|v| *v == 0.));
+}
+
+#[test]
+fn invalid_device_graphs_are_cached_without_retaining_input_bytes() {
+    GRAPHS.with(|cache| cache.borrow_mut().clear());
+    assert!(graph(b"{invalid graph}").is_none());
+    GRAPHS.with(|cache| assert_eq!(cache.borrow().len(), 1));
+    assert!(graph(b"{invalid graph}").is_none());
+    GRAPHS.with(|cache| assert_eq!(cache.borrow().len(), 1));
+    for i in 0..100 {
+        assert!(graph(format!("invalid {i}").as_bytes()).is_none());
+    }
+    GRAPHS.with(|cache| assert!(cache.borrow().len() <= 64));
+}
+
+#[test]
+fn sample_waveform_draws_a_line_for_each_active_voice() {
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        crate::kit::theme::install(ui.ctx());
+        let _frame = crate::kit::native_css::frame(ui);
+        let mut positions = [None::<f32>; 32];
+        positions[0] = Some(0.2);
+        positions[7] = Some(0.7);
+        ui.ctx().data_mut(|d| d.insert_temp(sample_source_id(TrackId(1), 0).with("position"), positions));
+        sample_waveform(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(550., 180.)),
+            &[],
+            TrackId(1),
+            0,
+            serde_json::json!(0),
+            &mut Vec::new(),
+            false,
+            None,
+        );
+    });
+    output.textures_delta.clear();
+    let heads = output
+        .shapes
+        .iter()
+        .filter(|s| {
+            matches!(&s.shape,
+                egui::Shape::LineSegment { points, stroke } if *stroke == Stroke::new(1., crate::kit::theme::studio("text-primary"))
+                    && points[0].x == points[1].x && points[0].y == 4.
+            )
+        })
+        .count();
+    assert_eq!(heads, 2);
+}
+
+#[test]
+fn the_device_widgets_show_state_and_dispatch_their_commands() {
+    use egui_kittest::kittest::Queryable;
+    let lists = crate::detail::device_widgets::Lists {
+        models: vec![crate::detail::device_widgets::Set {
+            name: "Test amp".into(),
+            files: vec![("p/Test amp/a.nam".into(), "A model".into()), ("p/Test amp/b.nam".into(), "B model".into())],
+        }],
+        irs: vec![],
+        names: std::collections::HashMap::from([("bad.nam".into(), "Bad amp".into())]),
+        notes: std::collections::HashMap::from([("bad.nam".into(), "not a NAM model".into())]),
+        ..crate::detail::device_widgets::Lists::default()
+    };
+    fn state_of<'a>(
+        lists: &'a crate::detail::device_widgets::Lists,
+        enabled: bool,
+        file: &'a str,
+    ) -> crate::detail::device_widgets::PanelState<'a> {
+        crate::detail::device_widgets::PanelState { name: "NAM Amp Modeler".into(), enabled, file, lists: Some(lists) }
+    }
+    let control = |id: &str, bounds: [f32; 4], widget| CustomControl {
+        id: id.into(),
+        name: id.to_owned(),
+        tooltip: String::new(),
+        bounds,
+        widget: Some(widget),
+        gesture: UiGesture::Drag,
+        x: None,
+        y: None,
+        drawing: vec![],
+        visible_when: None,
+    };
+    let canvas = Arc::new(DeviceUi {
+        size: [428., 168.],
+        accent_on: true,
+        controls: vec![
+            control("switch", [0., 24., 48., 22.], Widget::DeviceSwitch),
+            control("pack", [0., 0., 384., 22.], Widget::DeviceFiles { part: FileRowPart::Pack, what: "model".into() }),
+            control(
+                "file",
+                [0., 146., 384., 22.],
+                Widget::DeviceFiles { part: FileRowPart::File, what: "model".into() },
+            ),
+            control("note", [0., 136., 422., 10.], Widget::DeviceNote),
+        ],
+        ..Default::default()
+    });
+    // The drawn canvas, with its state its widgets read: the device's shown name, whether it
+    // runs, the file it is set and, behind them, the folders' lists.
+    let draw = |ui: &mut egui::Ui, state: &mut (Vec<Action>, bool, String, &crate::detail::device_widgets::Lists)| {
+        crate::kit::theme::install(ui.ctx());
+        let panel_state = state_of(state.3, state.1, &state.2);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(428., 168.)),
+            &canvas,
+            &panel_state,
+            &[],
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut state.0,
+        );
+    };
+    let harness = |actions: Vec<Action>, enabled: bool, file: String| {
+        egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(Vec2::new(428., 168.))
+            .build_ui_state(draw, (actions, enabled, file, &lists))
+    };
+    // The switch names itself by the device's state: a bigger copy of the header's square.
+    let mut running = harness(Vec::new(), true, String::new());
+    running.run_steps(4);
+    assert!(running.query_by_label("Amp Modeler: device on").is_some());
+    running.state_mut().1 = false;
+    running.run();
+    assert!(running.query_by_label("Amp Modeler: device off").is_some());
+    running.state_mut().1 = true;
+    running.run();
+    assert!(running.query_by_label("Amp Modeler: device on").is_some());
+    // A click on it asks for `device.setEnabled` for the whole device. The canvas helper
+    // runs without state, which is the default: on, so the click asks for off.
+    let actions = click(&canvas, &[], Pos2::new(24., 35.));
+    assert!(
+        actions.iter().any(|action| action.id == "device.setEnabled"
+            && action.params.get("enabled") == Some(&serde_json::json!(false))),
+        "the switch's click asked for the device, got {actions:?}"
+    );
+
+    // Without a device file the file dropdown shows its choose text and the note nothing;
+    // a fault the modeler read names itself on the note row, and a file that moved does too.
+    let note_tensors = |file: &str| {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::kit::theme::install(ui.ctx());
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(428., 168.)),
+                &canvas,
+                &state_of(&lists, true, file),
+                &[],
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(note_tensors("").iter().all(|text| text != "not"), "no file, no note");
+    assert!(
+        note_tensors("bad.nam").iter().any(|text| text.contains("not a NAM model")),
+        "the fault the modeler read is the note"
+    );
+    assert!(
+        note_tensors("missing.nam").iter().any(|text| text.contains("Model missing: missing.nam")),
+        "a file the folders do not know reads as lost, and the note says so"
+    );
+
+    // The pack row's choice loads the pack's first file — here from a file not in any pack;
+    // then the file dropdown, now inside the pack, lists its files and one runs a step to it.
+    let mut chooser = harness(Vec::new(), true, "bad.nam".into());
+    chooser.run_steps(2);
+    chooser.get_by_label("Amp Modeler: pack").click();
+    chooser.run();
+    assert!(
+        chooser.query_by_label_contains("Amp Modeler: pack: Test amp").is_some(),
+        "the folder's packs are under the pack dropdown"
+    );
+    chooser.get_by_label_contains("Amp Modeler: pack: Test amp").click();
+    chooser.run();
+    // The panel's choice applies through the command; what the app would keep, the test
+    // keeps here, and the file dropdown now lists the pack's files.
+    chooser.state_mut().2 = "p/Test amp/a.nam".into();
+    chooser.run();
+    chooser.get_by_label("Amp Modeler: model file").click();
+    chooser.run();
+    assert!(
+        chooser.query_by_label_contains("Amp Modeler: model file: B model").is_some(),
+        "the pack's files are under the file dropdown"
+    );
+    chooser.get_by_label_contains("Amp Modeler: model file: B model").click();
+    chooser.run();
+    let actions = &chooser.state().0;
+    let paths: Vec<&str> = actions
+        .iter()
+        .filter(|action| action.id == "device.setNamFile")
+        .filter_map(|a| a.params.get("path").and_then(|p| p.as_str()))
+        .collect();
+    assert_eq!(paths, ["p/Test amp/a.nam", "p/Test amp/b.nam"], "a pack's first file, then a step to a neighbour");
+    assert_eq!(actions.len(), 2, "one undo step per choice, not more: {actions:?}");
+}
+
+#[test]
+fn a_folder_and_its_file_read_apart_and_the_folder_carries_the_artwork() {
+    // Issue #1289: the folder picker and the file list must read apart even when the file's
+    // name shares its folder's: the folder picker names the folder (with the folder's
+    // artwork before it), the file list the loaded file's own name, and the arrows step the
+    // files of the chosen folder.
+    use egui_kittest::kittest::Queryable;
+    let lists = crate::detail::device_widgets::Lists {
+        models: vec![],
+        irs: vec![crate::detail::device_widgets::Set {
+            name: "Testi".into(),
+            files: vec![
+                ("p/Testi/Testi cab.wav".into(), "Testi cab".into()),
+                ("p/Testi/K III bright.wav".into(), "K III bright".into()),
+            ],
+        }],
+        names: std::collections::HashMap::new(),
+        notes: std::collections::HashMap::new(),
+        ..crate::detail::device_widgets::Lists::default()
+    };
+    fn state_of<'a>(
+        lists: &'a crate::detail::device_widgets::Lists,
+        file: &'a str,
+    ) -> crate::detail::device_widgets::PanelState<'a> {
+        crate::detail::device_widgets::PanelState {
+            name: "NAM Cab Loader".into(),
+            enabled: true,
+            file,
+            lists: Some(lists),
+        }
+    }
+    let control = |id: &str, bounds: [f32; 4], widget| CustomControl {
+        id: id.into(),
+        name: id.to_owned(),
+        tooltip: String::new(),
+        bounds,
+        widget: Some(widget),
+        gesture: UiGesture::Drag,
+        x: None,
+        y: None,
+        drawing: vec![],
+        visible_when: None,
+    };
+    let canvas = Arc::new(DeviceUi {
+        size: [428., 168.],
+        accent_on: true,
+        controls: vec![
+            control("pack", [0., 0., 384., 22.], Widget::DeviceFiles { part: FileRowPart::Pack, what: "cab".into() }),
+            control(
+                "next-pack",
+                [384., 0., 22., 22.],
+                Widget::DeviceFiles { part: FileRowPart::NextPack, what: "cab".into() },
+            ),
+            control("file", [0., 146., 384., 22.], Widget::DeviceFiles { part: FileRowPart::File, what: "cab".into() }),
+            control(
+                "prev-file",
+                [384., 146., 22., 22.],
+                Widget::DeviceFiles { part: FileRowPart::PreviousFile, what: "cab".into() },
+            ),
+            control(
+                "next-file",
+                [384., 124., 22., 22.],
+                Widget::DeviceFiles { part: FileRowPart::NextFile, what: "cab".into() },
+            ),
+        ],
+        ..Default::default()
+    });
+    let draw = |ui: &mut egui::Ui, state: &mut (Vec<Action>, String, &crate::detail::device_widgets::Lists)| {
+        crate::kit::theme::install(ui.ctx());
+        crate::detail::device_canvas::show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(428., 168.)),
+            &canvas,
+            &state_of(state.2, &state.1),
+            &[],
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut state.0,
+        );
+    };
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(428., 168.))
+        .build_ui_state(draw, (Vec::new(), "p/Testi/Testi cab.wav".into(), &lists));
+    harness.run_steps(4);
+
+    // Both pickers are found by their own words and never by the other's alone: the folder
+    // picker names the folder, and the loaded file's name is the file's own, folder's share
+    // of it included.
+    assert!(harness.query_by_label("Cab Loader: pack").is_some());
+    assert!(
+        harness.query_by_label_contains("Cab Loader: pack: Testi").is_none(),
+        "the closed picker reads Cab Loader: pack only"
+    );
+    harness.get_by_label("Cab Loader: pack").click();
+    harness.run();
+    assert!(
+        harness.query_by_label_contains("Cab Loader: pack: Testi").is_some(),
+        "the folder picker's list names the folder"
+    );
+    harness.run();
+
+    harness.get_by_label("Cab Loader: cab file").click();
+    harness.run();
+    assert!(
+        harness.query_by_label_contains("Cab Loader: cab file: Testi cab").is_some(),
+        "the file list names the loaded file, whole name, folder's share included"
+    );
+    // Stepping with the arrows changes the file of the chosen folder.
+    harness.get_by_label("Cab Loader: next file").click();
+    harness.run();
+    let paths: Vec<String> = harness
+        .state()
+        .0
+        .iter()
+        .filter(|action| action.id == "device.setNamFile")
+        .filter_map(|a| a.params.get("path").and_then(|p| p.as_str().map(str::to_owned)))
+        .collect();
+    assert_eq!(paths, ["p/Testi/K III bright.wav"], "the next arrow steps to the neighbour file");
+
+    // The folder artwork sits in the pack row's own margin, before its name.
+    let icon_at = Rect::from_min_size(Pos2::new(8.0, 4.0), Vec2::splat(14.0));
+    assert!(
+        harness
+            .output()
+            .shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.calc_bounds().intersects(icon_at))),
+        "the pack row carries the folder's artwork"
+    );
+
+    // The picker stays inside its row: the icon's own margin comes out of its width, so it
+    // never reaches under the stepper beside it (the stepper starts at x = 384).
+    let picker = harness.get_by_label("Cab Loader: pack").rect();
+    assert!(picker.right() <= 384.0, "the pack picker ends inside its row, not under the stepper: {picker:?}");
+}
+
+#[test]
+fn sample_stop_is_only_visible_while_recording() {
+    use egui_kittest::kittest::Queryable;
+    for recording in [false, true] {
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(Vec2::new(600., 220.))
+            .build_ui(move |ui| {
+                crate::kit::theme::install(ui.ctx());
+                ui.ctx().data_mut(|d| d.insert_temp(sample_source_id(TrackId(1), 0).with("recording"), recording));
+                sample_recording(
+                    ui,
+                    Rect::from_min_size(Pos2::new(8., 8.), Vec2::new(550., 180.)),
+                    TrackId(1),
+                    0,
+                    &mut Vec::new(),
+                );
+            });
+        harness.run_steps(4);
+        assert!(harness.query_by_label("Input: No input").is_some());
+        assert_eq!(harness.query_by_label("Stop").is_some(), recording);
+    }
+}
+
+#[test]
+fn historical_sampler_waveforms_keep_recording_controls() {
+    use egui_kittest::kittest::Queryable;
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let mut canvas = DeviceUi::clone(panel.ui.as_ref().unwrap());
+    canvas.controls.retain(|c| !matches!(c.widget, Some(Widget::SampleRecording)));
+    canvas.controls.iter_mut().find(|c| matches!(c.widget, Some(Widget::SampleWaveform))).unwrap().bounds =
+        [0., 22., 900., 76.];
+    let canvas = Arc::new(canvas);
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(916., 184.)).build_ui(move |ui| {
+            crate::kit::theme::install(ui.ctx());
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 220.)),
+                &canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &[],
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Input: No input").is_some());
+    assert!(harness.query_by_label_contains("Record").is_some());
+}
+
+#[test]
+fn envelope_geometry_is_cumulative_and_padded_at_all_extremes() {
+    let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(284., 40.));
+    for adsr in [false, true] {
+        for level in [0., 0.5, 1.] {
+            for time in [0., 0.001, 0.2, 10.] {
+                let plot = EnvelopePlot::new(bounds, [time, 0., level, 0.], if adsr { 30. } else { 20. }, adsr);
+                assert_eq!(plot.points[1].x, plot.points[2].x, "zero decay must reach A");
+                if adsr {
+                    assert_eq!(plot.points[3].x, plot.points[4].x, "zero release must reach S");
+                }
+                for p in &plot.points[..if adsr { 5 } else { 3 }] {
+                    assert!(bounds.shrink(5.).contains(*p), "{p:?}");
+                }
+                assert!((plot.time(plot.x(time)) - time).abs() < 1e-4);
+            }
+        }
+    }
+}
+
+#[test]
+fn sampler_tabs_render_with_sdk_controls_and_dispatch() {
+    use egui_kittest::kittest::Queryable;
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let canvas = panel.ui.clone().unwrap();
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let empty_canvas = canvas.clone();
+    let empty_parameters = parameters.clone();
+    let mut empty =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(916., 184.)).build_ui(move |ui| {
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 220.)),
+                &empty_canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &empty_parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+    empty.run_steps(2);
+    assert!(empty.query_by_label("Warp").is_none());
+    // The middle of the control bound to `param` whose gesture sets `value`, in `canvas`.
+    let button = |canvas: &DeviceUi, param: &str, value: u16| {
+        let c = canvas
+            .controls
+            .iter()
+            .find(|c| {
+                c.x.as_ref().is_some_and(|b| b.parameter == param)
+                    && matches!(c.gesture, UiGesture::Set(v) | UiGesture::Tab(v) if v == value)
+            })
+            .unwrap();
+        Pos2::new(c.bounds[0] + c.bounds[2] / 2., c.bounds[1] + c.bounds[3] / 2.)
+    };
+    let actions = click(&canvas, &parameters, button(&canvas, "mode", 1));
+    assert!(actions.iter().any(|a| a.params["param"] == "mode" && a.params["value"] == 1.), "mode");
+    // The pages are in the header strip: Controls and More are tabs a second click closes.
+    let header = panel.header.clone().unwrap();
+    for (current, tab, expected) in [(0., 1, 1.), (1., 1, 0.), (1., 3, 3.), (3., 3, 0.), (3., 0, 0.)] {
+        parameters.iter_mut().find(|p| p.id == "panel_view").unwrap().value = current;
+        let actions = click(&header, &parameters, button(&header, "panel_view", tab));
+        assert!(
+            actions.iter().any(|a| a.params["param"] == "panel_view" && a.params["value"] == expected),
+            "{current} -> {expected}: {actions:?}"
+        );
+    }
+    parameters.iter_mut().find(|p| p.id == "panel_view").unwrap().value = 1.;
+    for (id, value) in [
+        ("attack", 0.1),
+        ("decay", 0.2),
+        ("sustain", 0.6),
+        ("release", 0.3),
+        ("filter_attack", 0.1),
+        ("filter_decay", 0.2),
+        ("filter_sustain", 0.6),
+        ("filter_release", 0.3),
+        ("pitch_attack", 0.1),
+        ("pitch_decay", 0.2),
+        ("pitch_env", 12.),
+    ] {
+        parameters.iter_mut().find(|p| p.id == id).unwrap().value = value;
+    }
+    for (name, param, index) in [
+        ("AMP_envelope", "attack", 1),
+        ("AMP_envelope", "decay", 2),
+        ("AMP_envelope", "release", 4),
+        ("FILTER_envelope", "filter_attack", 1),
+        ("FILTER_envelope", "filter_decay", 2),
+        ("FILTER_envelope", "filter_release", 4),
+        ("PITCH_envelope", "pitch_attack", 1),
+        ("PITCH_envelope", "pitch_decay", 2),
+    ] {
+        let control = canvas.controls.iter().find(|c| c.id == name).unwrap();
+        let [x, y, w, h] = control.bounds;
+        let adsr = index == 4 || !param.starts_with("pitch");
+        let plot = EnvelopePlot::new(
+            Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)),
+            [0.1, 0.2, if adsr { 0.6 } else { 0.625 }, 0.3],
+            if adsr { 30. } else { 20. },
+            adsr,
+        );
+        let offset = Vec2::new(3., 1.);
+        let start = plot.points[index] + offset;
+        assert!(click(&canvas, &parameters, start).is_empty(), "click must not jump {name}");
+        // Each drag moves its stage to `target`; release goes to 2 s, as 0.5 s is closer than a
+        // drag's least distance on the narrow graph.
+        let target = if index == 4 { 2. } else { 0.5 };
+        let time = target
+            + if index == 2 {
+                0.1
+            } else if index == 4 {
+                0.3
+            } else {
+                0.
+            };
+        let end = Pos2::new(plot.x(time) + if index == 4 { plot.hold } else { 0. }, plot.points[index].y) + offset;
+        let actions = pointer_gesture(&canvas, &parameters, start, Some(end));
+        assert!(
+            actions
+                .iter()
+                .any(|a| a.params["param"] == param && (a.params["value"].as_f64().unwrap() - target).abs() < 1e-5),
+            "{param}: {actions:?}"
+        );
+        assert!(actions.iter().all(|a| a.params["gesture"].is_string()), "a drag is one gesture: {actions:?}");
+        let reset = pointer_gesture_with_clicks(&canvas, &parameters, start, None, 2);
+        let default = parameters.iter().find(|p| p.id == param).unwrap().default;
+        assert!(
+            reset.iter().any(|a| a.params["param"] == param && a.params["value"] == default),
+            "reset {param}: {reset:?}"
+        );
+    }
+    for (name, index, param, expected) in [
+        // Eight pixels down (past a drag's least distance) of a 36 px graph's 20 px field.
+        ("AMP_envelope", 3, "sustain", 0.6 - 8. / 20.),
+        ("FILTER_envelope", 3, "filter_sustain", 0.6 - 8. / 20.),
+        ("PITCH_envelope", 1, "pitch_env", 12. - 96. * 8. / 20.),
+    ] {
+        let control = canvas.controls.iter().find(|c| c.id == name).unwrap();
+        let [x, y, w, h] = control.bounds;
+        let adsr = index == 3;
+        let plot = EnvelopePlot::new(
+            Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)),
+            [0.1, 0.2, if adsr { 0.6 } else { 0.625 }, 0.3],
+            if adsr { 30. } else { 20. },
+            adsr,
+        );
+        let start = plot.points[index];
+        let actions = pointer_gesture(&canvas, &parameters, start, Some(start + Vec2::new(0., 8.)));
+        assert!(
+            actions
+                .iter()
+                .any(|a| a.params["param"] == param && (a.params["value"].as_f64().unwrap() - expected).abs() < 1e-5),
+            "vertical {param}: {actions:?}"
+        );
+    }
+    for (id, value) in [("attack", 0.), ("decay", 0.), ("sustain", 0.78)] {
+        parameters.iter_mut().find(|p| p.id == id).unwrap().value = value;
+    }
+    let zero = EnvelopePlot::new(
+        {
+            let c = canvas.controls.iter().find(|c| c.id == "AMP_envelope").unwrap();
+            Rect::from_min_size(Pos2::new(c.bounds[0], c.bounds[1]), Vec2::new(c.bounds[2], c.bounds[3]))
+        },
+        [0., 0., 0.78, 0.3],
+        30.,
+        true,
+    );
+    let actions =
+        pointer_gesture(&canvas, &parameters, zero.points[2], Some(Pos2::new(zero.x(0.05), zero.points[2].y)));
+    assert!(
+        actions
+            .iter()
+            .any(|a| a.params["param"] == "decay" && (a.params["value"].as_f64().unwrap() - 0.05).abs() < 1e-5)
+    );
+    assert!(!actions.iter().any(|a| a.params["param"] == "attack"));
+    parameters.iter_mut().find(|p| p.id == "panel_view").unwrap().value = 1.;
+    let preview = canvas.controls.iter().find(|c| c.id == "lfo_preview").unwrap().bounds;
+    // The rate follows the pointer across the drawing: half way is 0.01 · 2000^0.5 Hz.
+    let from = Pos2::new(preview[0] + 20., preview[1] + preview[3] / 2.);
+    let actions = pointer_gesture(&canvas, &parameters, from, Some(Pos2::new(preview[0] + preview[2] / 2., from.y)));
+    assert!(actions.iter().any(
+        |a| a.params["param"] == "lfo_rate" && (a.params["value"].as_f64().unwrap() - 0.4472136).abs() < 0.001
+    ));
+    assert!(!actions.iter().any(|a| a.params["param"] == "lfo_pitch"));
+    parameters.iter_mut().find(|p| p.id == "panel_view").unwrap().value = 0.;
+    let middle = |param: &str| {
+        let c = canvas
+            .controls
+            .iter()
+            .find(|c| c.x.as_ref().or(c.y.as_ref()).is_some_and(|b| b.parameter == param))
+            .unwrap();
+        Pos2::new(c.bounds[0] + c.bounds[2] / 2., c.bounds[1] + c.bounds[3] / 2.)
+    };
+    let actions = click(&canvas, &parameters, middle("warp"));
+    assert!(actions.iter().any(|a| a.params["param"] == "warp" && a.params["value"] == 1.));
+    let gain = middle("gain");
+    let actions = pointer_gesture(&canvas, &parameters, gain, Some(gain - Vec2::new(0., 10.)));
+    assert!(
+        actions
+            .iter()
+            .any(|a| a.params["param"] == "gain" && (a.params["value"].as_f64().unwrap() - 1.8).abs() < 0.001),
+        "{actions:?}"
+    );
+    assert!(
+        canvas
+            .controls
+            .iter()
+            .any(|c| c.x.as_ref().is_some_and(|b| b.parameter == "filter_slope")
+                && matches!(c.widget, Some(Widget::Menu)))
+    );
+    for (mode, playback, param) in [(0., 0., "start"), (0., 1., "start"), (0., 2., "loop_start"), (1., 2., "start")] {
+        parameters.iter_mut().find(|p| p.id == "mode").unwrap().value = mode;
+        parameters.iter_mut().find(|p| p.id == "playback").unwrap().value = playback;
+        // The S marker at the waveform's left (62 + 6) and 6 px into its field (4 + 6); a quarter
+        // of the field's 826 px further.
+        let actions = pointer_gesture(&canvas, &parameters, Pos2::new(68., 10.), Some(Pos2::new(68. + 206.5, 10.)));
+        assert!(
+            actions
+                .iter()
+                .any(|a| a.params["param"] == param && (a.params["value"].as_f64().unwrap() - 0.25).abs() < 0.001),
+            "{param}: {actions:?}"
+        );
+        assert!(!actions.iter().any(|a| a.params["param"] == if param == "start" { "loop_start" } else { "start" }));
+    }
+    for view in [0., 1., 2.] {
+        parameters.iter_mut().find(|p| p.id == "panel_view").unwrap().value = view;
+        parameters.iter_mut().find(|p| p.id == "mode").unwrap().value = 0.;
+        parameters.iter_mut().find(|p| p.id == "playback").unwrap().value = 2.;
+        for control in &canvas.controls {
+            if control.widget.is_none() || matches!(control.widget, Some(Widget::Number { bordered: true, .. })) {
+                continue;
+            }
+            let Some(binding) = control.x.as_ref().or(control.y.as_ref()) else {
+                continue;
+            };
+            if control.visible_when.as_ref().is_some_and(|v| {
+                v.evaluate(&|id, norm, log| {
+                    parameters
+                        .iter()
+                        .find(|p| p.id == id)
+                        .map_or(0., |p| if norm { normalized(p, log) } else { p.value })
+                }) <= 0.
+            }) {
+                continue;
+            }
+            let mut edited = parameters.clone();
+            let p = edited.iter_mut().find(|p| p.id == binding.parameter).unwrap();
+            // Playback's last value (Slices) puts the slice controls in its place; One shot keeps it.
+            p.value = if p.id == "playback" {
+                1.
+            } else if p.default == p.min {
+                p.max
+            } else {
+                p.min
+            };
+            let expected = p.default;
+            let [x, y, w, h] = control.bounds;
+            let actions = pointer_gesture_with_clicks(&canvas, &edited, Pos2::new(x + w / 2., y + h / 2.), None, 2);
+            assert!(
+                actions
+                    .iter()
+                    .rev()
+                    .find(|a| a.params["param"] == binding.parameter)
+                    .is_some_and(|a| a.params["value"] == expected),
+                "double-click {}: {actions:?}",
+                control.id
+            );
+        }
+    }
+    for playback in [0., 1., 2.] {
+        parameters.iter_mut().find(|p| p.id == "panel_view").unwrap().value = 3.;
+        parameters.iter_mut().find(|p| p.id == "playback").unwrap().value = playback;
+        for id in ["loop_start", "loop_end"] {
+            let visible = canvas.controls.iter().filter(|c| c.y.as_ref().is_some_and(|b| b.parameter == id)).any(|c| {
+                c.visible_when
+                    .as_ref()
+                    .unwrap()
+                    .evaluate(&|id, _, _| parameters.iter().find(|p| p.id == id).unwrap().value)
+                    > 0.
+            });
+            assert!(visible);
+        }
+    }
+    parameters.iter_mut().find(|p| p.id == "panel_view").unwrap().value = 0.;
+    for (id, expected) in [("cutoff", 3100. * 1000_f64.powf(0.05)), ("resonance", 0.707 + 9.9 * 0.05)] {
+        let at = middle(id);
+        let actions = pointer_gesture(&canvas, &parameters, at, Some(at - Vec2::new(0., 10.)));
+        assert!(
+            actions
+                .iter()
+                .any(|a| a.params["param"] == id && (a.params["value"].as_f64().unwrap() - expected).abs() < 1e-6),
+            "{id}: {actions:?}"
+        );
+    }
+    for (view, mode, filename) in [
+        (0., 0., "sampler-simple.png"),
+        (0., 0., "sampler-loop.png"),
+        (1., 0., "sampler-envelopes.png"),
+        (1., 0., "sampler-envelopes-zero-light.png"),
+        (0., 1., "sampler-grain.png"),
+        (2., 1., "sampler-lfo.png"),
+    ] {
+        parameters.iter_mut().find(|p| p.id == "source_bpm").unwrap().value = 120.;
+        parameters.iter_mut().find(|p| p.id == "panel_view").unwrap().value = view;
+        parameters.iter_mut().find(|p| p.id == "mode").unwrap().value = mode;
+        parameters.iter_mut().find(|p| p.id == "lfo_pitch").unwrap().value = 3.;
+        parameters.iter_mut().find(|p| p.id == "playback").unwrap().value =
+            if filename == "sampler-simple.png" { 0. } else { 2. };
+        for (id, normal) in [
+            ("attack", 0.1),
+            ("decay", 0.2),
+            ("filter_attack", 0.1),
+            ("filter_decay", 0.2),
+            ("pitch_attack", 0.1),
+            ("pitch_decay", 0.2),
+        ] {
+            parameters.iter_mut().find(|p| p.id == id).unwrap().value =
+                if filename.contains("zero") { 0. } else { normal };
+        }
+        let light =
+            crate::kit::theme::built_in_themes().into_iter().find(|(id, _)| *id == "suhina-light").unwrap().1.colors;
+        let preview_canvas = canvas.clone();
+        let preview_parameters = parameters.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(Vec2::new(916., 184.))
+            .build_ui(move |ui| {
+                crate::kit::theme::install(ui.ctx());
+                if filename.contains("light") {
+                    crate::kit::theme::use_colors(ui.ctx(), &light);
+                }
+                let data = Arc::new(suhina_engine::AudioData {
+                    sample_rate: 48000,
+                    channels: 1,
+                    samples: (0..4800).map(|i| (i as f32 * 0.17).sin() * (1. - i as f32 / 4800.)).collect(),
+                });
+                ui.ctx().data_mut(|d| d.insert_temp(sample_source_id(TrackId(1), 0), data));
+                ui.ctx().data_mut(|d| {
+                    let mut positions = [None::<f32>; 32];
+                    positions[0] = Some(0.22);
+                    positions[1] = Some(0.67);
+                    d.insert_temp(sample_source_id(TrackId(1), 0).with("position"), positions);
+                    d.insert_temp(sample_source_id(TrackId(1), 0).with("name"), "Sampler-test.wav".to_string());
+                });
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::new(8., 8.), Vec2::new(900., 168.)),
+                    &preview_canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &preview_parameters,
+                    TrackId(1),
+                    &crate::detail::detail_view::DeviceAt(vec![0]),
+                    &mut Vec::new(),
+                );
+            });
+        harness.run_steps(4);
+        snapshot(&mut harness, filename);
+        if filename == "sampler-simple.png" {
+            assert!(harness.query_by_label("Warp").is_some());
+            harness.get_by_label("warp mode").click();
+            harness.run_steps(4);
+            for mode in ["Repitch", "Rhythmic", "Tonal", "Texture", "Smooth", "HighQuality"] {
+                assert!(harness.query_by_label(mode).is_some(), "{mode}");
+            }
+            snapshot(&mut harness, "sampler-warp-menu.png");
+        }
+        crate::kit::theme::use_colors(&harness.ctx, &crate::kit::theme::Colors::new());
+        if view == 2. {
+            harness.get_by_label("lfo shape").click();
+            harness.run_steps(4);
+            assert!(harness.query_by_label("Random").is_some());
+            snapshot(&mut harness, "sampler-lfo-menu.png");
+            harness.get_by_label("Random").click();
+            harness.run_steps(4);
+            assert!(harness.query_by_label("Random").is_none());
+        }
+    }
+}
+fn parameter(id: &str, logarithmic: bool) -> GraphParameter {
+    GraphParameter {
+        text: String::new(),
+        default: 0.5,
+        ui: Default::default(),
+        control: Default::default(),
+        unit: String::new(),
+        id: id.into(),
+        name: id.into(),
+        min: if logarithmic { 20.0 } else { 0.0 },
+        max: if logarithmic { 20000.0 } else { 1.0 },
+        value: if logarithmic { 1000.0 } else { 0.5 },
+    }
+}
+#[test]
+fn delay_panel_renders_and_selector_dispatches_a_literal() {
+    let graph = super::delay_example::build().unwrap();
+    let parameters: Vec<_> = graph.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let canvas = Arc::new(graph.ui.unwrap());
+    let preview_canvas = canvas.clone();
+    let preview_parameters = parameters.clone();
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(956., 180.)).build_ui(move |ui| {
+            crate::kit::theme::install(ui.ctx());
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(944., 168.)),
+                &preview_canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &preview_parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+    harness.run();
+    for control in &canvas.controls {
+        for drawing in control.drawings().iter() {
+            if let Draw::Text { text, size, parameter: None, position, align, .. } = drawing {
+                let galley = harness.ctx.fonts_mut(|fonts| {
+                    fonts.layout_no_wrap(text.clone(), egui::FontId::proportional(*size), Color32::WHITE)
+                });
+                let x = position[0].evaluate(&|_, _, _| 0.);
+                if x < 0. || x > control.bounds[2] {
+                    continue;
+                }
+                let width =
+                    if *align == TextAlign::Center { 2. * x.min(control.bounds[2] - x) } else { control.bounds[2] - x };
+                assert!(
+                    galley.size().x <= width + 0.5,
+                    "{} caption clipped: {} > {}",
+                    control.id,
+                    galley.size().x,
+                    width
+                );
+            }
+        }
+    }
+    snapshot(&mut harness, "delay-panel.png");
+    let nord =
+        crate::kit::theme::built_in_themes().into_iter().find(|(id, _)| *id == "nord").map(|(_, theme)| theme).unwrap();
+    crate::kit::theme::use_colors(&harness.ctx, &nord.colors);
+    harness.run();
+    snapshot(&mut harness, "delay-panel-nord.png");
+    crate::kit::theme::use_colors(&harness.ctx, &crate::kit::theme::Colors::new());
+    use egui_kittest::kittest::Queryable;
+    let mut narrow_parameters = parameters.clone();
+    for p in &mut narrow_parameters {
+        p.value = match p.id.as_str() {
+            "cutoff" => 4010.0,
+            "width" => 2.4,
+            "offset_left" => -33.3,
+            "offset_right" => 33.3,
+            _ => p.value,
+        };
+    }
+    let narrow_canvas = canvas.clone();
+    let mut narrow =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(956., 180.)).build_ui(move |ui| {
+            crate::kit::theme::install(ui.ctx());
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(944., 168.)),
+                &narrow_canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &narrow_parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+    narrow.run();
+    narrow.get_by_label("Feedback").click();
+    narrow.run();
+    snapshot(&mut narrow, "delay-focus.png");
+    let mut time_parameters = parameters.clone();
+    for p in &mut time_parameters {
+        if p.id.starts_with("sync_") {
+            p.value = 0.0;
+        }
+        if p.id.starts_with("time_") {
+            p.value = 427.0;
+        }
+    }
+    let time_canvas = canvas.clone();
+    let mut time_harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(956., 180.)).build_ui(move |ui| {
+            crate::kit::theme::install(ui.ctx());
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(944., 168.)),
+                &time_canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &time_parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+    time_harness.run();
+    snapshot(&mut time_harness, "delay-time-panel.png");
+    let start = Pos2::new(64., 110.);
+    let clicked = click(&canvas, &parameters, start);
+    assert!(
+        clicked.iter().all(|a| a.params["param"] == "offset_left" && a.params["value"] == 0.0),
+        "clicking a drag field must preserve its value"
+    );
+    let offset = pointer_gesture(&canvas, &parameters, start, Some(start - Vec2::new(0., 12.)));
+    assert!(
+        offset
+            .iter()
+            .any(|a| a.params["param"] == "offset_left" && (a.params["value"].as_f64().unwrap() - 1.998).abs() < 1e-6)
+    );
+    assert!(offset.iter().any(|a| a.params["param"] == "offset_left" && a.params["gesture"].is_string()));
+    let actions = click(&canvas, &parameters, Pos2::new(100., 151.));
+    assert!(actions.iter().any(|a| a.params["param"] == "mode" && a.params["value"] == 1.0));
+    let mut time_parameters = parameters.clone();
+    for p in &mut time_parameters {
+        if p.id.starts_with("sync_") {
+            p.value = 0.0;
+        }
+    }
+    assert!(
+        click(&canvas, &time_parameters, Pos2::new(89., 59.))
+            .iter()
+            .all(|a| !a.params["param"].as_str().unwrap_or_default().starts_with("division_")),
+        "hidden tempo field must not intercept clicks"
+    );
+    let actions = click(&canvas, &time_parameters, Pos2::new(35., 59.));
+    assert!(actions.iter().any(|a| a.params["param"] == "sync_left" && a.params["value"] == 1.0));
+}
+/// A canvas dropdown has the standard popup frame, as every other dropdown, and its rows are the
+/// kit's menu rows, which `list-row[kind="menu"]` styles (#1239, #1688).
+#[test]
+fn a_canvas_dropdown_has_the_standard_popup_frame_and_menu_row_rules_reach_its_rows() {
+    use egui_kittest::kittest::Queryable;
+    let graph = super::delay_example::build().unwrap();
+    let parameters: Vec<_> = graph.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let canvas = Arc::new(graph.ui.unwrap());
+    let skin = crate::kit::skin::Skin {
+        css: Some(Arc::from("list-row[kind=\"menu\"] { color: #00ff00; }")),
+        ..Default::default()
+    };
+    crate::kit::skin::configure(&skin);
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(956., 300.)).build_ui(move |ui| {
+            crate::kit::theme::install(ui.ctx());
+            let _frame = crate::kit::native_css::frame(ui);
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(944., 168.)),
+                &canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+    harness.run();
+    harness.get_by_label("Motion waveform").click();
+    harness.run();
+    harness.run();
+    let row = harness.get_by_label("Wander").rect();
+    let visuals = harness.ctx.global_style().visuals.clone();
+    let frames: Vec<_> = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if rect.rect.contains_rect(row) && rect.rect != shape.clip_rect => {
+                Some(rect.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    crate::kit::skin::configure(&crate::kit::skin::Skin::default());
+    assert!(
+        frames.iter().any(|frame| frame.fill == visuals.window_fill
+            && frame.stroke == visuals.window_stroke
+            && frame.corner_radius == visuals.menu_corner_radius),
+        "the menu's frame is egui's popup frame: {frames:?}"
+    );
+    // A row's text without a color of its own takes the text shape's.
+    let ink = harness.output().shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.job.text == "Wander" => {
+            let own = text.galley.job.sections[0].format.color;
+            Some(if own == Color32::PLACEHOLDER { text.fallback_color } else { own })
+        }
+        _ => None,
+    });
+    assert_eq!(ink, Some(Color32::from_rgb(0, 0xFF, 0)), "the menu row's color reaches a row");
+}
+#[test]
+fn delay_menus_open_choose_and_cancel_without_spurious_edits() {
+    use egui_kittest::kittest::Queryable;
+    let graph = super::delay_example::build().unwrap();
+    let parameters: Vec<_> = graph.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let canvas = Arc::new(graph.ui.unwrap());
+    let reset_canvas = canvas.clone();
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(956., 210.)).build_ui_state(
+            move |ui, state: &mut (Vec<GraphParameter>, Vec<Action>)| {
+                crate::kit::theme::install(ui.ctx());
+                let mut actions = Vec::new();
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(944., 168.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &state.0,
+                    TrackId(1),
+                    &crate::detail::detail_view::DeviceAt(vec![0]),
+                    &mut actions,
+                );
+                for a in &actions {
+                    if let Some(p) = state.0.iter_mut().find(|p| a.params["param"] == p.id) {
+                        p.value = a.params["value"].as_f64().unwrap();
+                    }
+                }
+                state.1.extend(actions);
+            },
+            (parameters, Vec::new()),
+        );
+    harness.run();
+    harness.get_by_label("Motion waveform").click();
+    harness.run();
+    assert!(harness.state().1.is_empty(), "opening Wave must not edit the parameter");
+    snapshot(&mut harness, "delay-wave-menu.png");
+    harness.get_by_label("Wander").click();
+    harness.run();
+    assert_eq!(harness.state().1.len(), 1);
+    assert_eq!(harness.state().1[0].params["param"], "mod_shape");
+    assert_eq!(harness.state().1[0].params["value"], 6.0);
+    assert!(harness.state().1[0].params["gesture"].is_string());
+    harness.get_by_label("Motion rate mode").click();
+    harness.run();
+    assert_eq!(harness.state().1.len(), 1);
+    snapshot(&mut harness, "delay-rate-menu.png");
+    harness.get_by_label("Triplet").click();
+    harness.run();
+    assert_eq!(harness.state().1.len(), 2);
+    assert_eq!(harness.state().1[1].params["param"], "mod_rate_mode");
+    assert_eq!(harness.state().1[1].params["value"], 3.0);
+    harness.get_by_label("Motion rate mode").click();
+    harness.run();
+    harness.key_combination(&[egui::Key::Escape]);
+    harness.run();
+    assert_eq!(harness.state().1.len(), 2, "Escape must not edit a parameter");
+    assert!(harness.query_by_label("Motion details").is_none());
+    assert!(harness.query_by_label("Motion waveform").is_some());
+    assert!(harness.query_by_label("Morph").is_some());
+    assert!(harness.query_by_label("Delay depth").is_some());
+    assert!(harness.query_by_label("Filter depth").is_some());
+    harness.get_by_label("Motion rhythm").click();
+    harness.run();
+    assert_eq!(harness.state().1.len(), 2);
+    snapshot(&mut harness, "delay-rhythm-menu.png");
+    let before = harness.get_by_label("1/8 T").rect();
+    harness.hover_at(egui::pos2(before.right() + 8., before.center().y));
+    harness.run();
+    assert_eq!(before, harness.get_by_label("1/8 T").rect(), "hovering the scroll bar must not resize menu content");
+    snapshot(&mut harness, "delay-rhythm-hover.png");
+    harness.get_by_label("1/8 T").click();
+    harness.run();
+    assert_eq!(harness.state().1.last().unwrap().params["param"], "mod_division");
+    assert_eq!(harness.state().1.last().unwrap().params["value"], 8.);
+    harness.get_by_label("Motion rate mode").click();
+    harness.run();
+    harness.get_by_label("16th steps").click();
+    harness.run();
+    harness.get_by_label("Motion rhythm").click();
+    harness.run();
+    harness.get_by_label("3 x 1/16").click();
+    harness.run();
+    assert_eq!(harness.state().1.last().unwrap().params["value"], 3.);
+    harness.get_by_label("Motion rate mode").click();
+    harness.run();
+    harness.get_by_label("Time").click();
+    harness.run();
+    assert!(harness.query_by_label("Motion rhythm").is_none());
+    assert!(harness.query_by_label("mod time").is_some());
+    assert!(harness.query_by_label("motion_time").is_none());
+    harness.get_by_label("Left delay").click();
+    harness.run();
+    harness.get_by_label("1/4").click();
+    harness.run();
+    assert_eq!(harness.state().1.last().unwrap().params["param"], "division_left");
+    assert_eq!(harness.state().1.last().unwrap().params["value"], 4.);
+    harness.get_by_label("Left timing mode").click();
+    harness.run();
+    assert!(harness.query_by_label("Left delay").is_none());
+    assert!(harness.query_by_label("time left").is_some());
+    snapshot(&mut harness, "delay-motion.png");
+
+    let feedback = |parameters: &[GraphParameter]| parameters.iter().find(|p| p.id == "feedback").unwrap().value;
+    harness.get_by_label("Feedback").click();
+    harness.run();
+    let before = feedback(&harness.state().0);
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    let normal = feedback(&harness.state().0);
+    assert!(normal > before, "the constructed dial accepts keyboard edits");
+    harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowUp);
+    harness.run();
+    let fine = feedback(&harness.state().0);
+    assert!(fine > normal && fine - normal < normal - before, "Shift makes the keyboard step finer");
+    let at = harness.get_by_label("Feedback").rect().center();
+    let reset = pointer_gesture_with_clicks(&reset_canvas, &harness.state().0, at, None, 2);
+    assert!(reset.iter().any(|a| a.params["param"] == "feedback" && a.params["value"] == before));
+    for action in reset {
+        if let Some(p) = harness.state_mut().0.iter_mut().find(|p| action.params["param"] == p.id) {
+            p.value = action.params["value"].as_f64().unwrap();
+        }
+        harness.state_mut().1.push(action);
+    }
+    assert_eq!(feedback(&harness.state().0), before, "double click restores the default");
+    assert!(harness.state().1.iter().any(|a| a.params["param"] == "feedback" && a.params["gesture"].is_string()));
+}
+/// Saves a picture of `harness` to `target/` for the design review when
+/// `SUHINA_UI_SNAPSHOTS` is set; drawing it needs a GPU adapter, which test machines may lack.
+#[test]
+fn sampler_slice_controls_replace_loop_fields() {
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let canvas = panel.ui.clone().unwrap();
+    let parameters: Vec<_> = panel
+        .parameters
+        .iter()
+        .map(|p| GraphParameter::new(p, if p.id == "playback" { 3. } else { p.default }))
+        .collect();
+    for (id, expected) in [("loop_start", false), ("loop_end", false), ("sensitivity", true), ("slice_by", true)] {
+        let visible =
+            canvas.controls.iter().filter(|c| c.x.iter().chain(c.y.iter()).any(|b| b.parameter == id)).any(|c| {
+                c.visible_when
+                    .as_ref()
+                    .is_none_or(|v| v.evaluate(&|id, _, _| parameters.iter().find(|p| p.id == id).unwrap().value) > 0.)
+            });
+        assert_eq!(visible, expected, "{id}");
+    }
+    let sensitivity =
+        canvas.controls.iter().find(|c| c.y.as_ref().is_some_and(|b| b.parameter == "sensitivity")).unwrap();
+    let [x, y, w, h] = sensitivity.bounds;
+    let center = Pos2::new(x + w / 2., y + h / 2.);
+    let actions = pointer_gesture(&canvas, &parameters, center, Some(center - Vec2::new(0., 20.)));
+    assert!(actions.iter().any(|a| a.params["param"] == "sensitivity"));
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(916., 184.)).build_ui(move |ui| {
+            crate::kit::theme::install(ui.ctx());
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 220.)),
+                &canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+    harness.run_steps(2);
+    snapshot(&mut harness, "sampler-slices.png");
+}
+#[test]
+fn waveform_manual_edit_navigation_and_inactive_colors() {
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let canvas = panel.ui.clone().unwrap();
+    let parameters: Vec<_> = panel
+        .parameters
+        .iter()
+        .map(|p| {
+            let value = match p.id.as_str() {
+                "playback" | "slice_by" => 3.,
+                "start" => 0.2,
+                "end" => 0.8,
+                _ => p.default,
+            };
+            GraphParameter::new(p, value)
+        })
+        .collect();
+    let ctx = egui::Context::default();
+    let id = sample_source_id(TrackId(1), 0);
+    let source = Arc::new(suhina_engine::AudioData {
+        sample_rate: 48000,
+        channels: 1,
+        samples: (0..48000).map(|i| (i as f32 * 0.05).sin()).collect(),
+    });
+    ctx.data_mut(|d| {
+        d.insert_temp(id, source.clone());
+        d.insert_temp(id.with("manual-points"), Arc::<[f64]>::from([0.3, 0.5]));
+    });
+    let mut edits = Vec::new();
+    let mut time = 0.;
+    let mut frame = |position: Pos2, pressed: Option<bool>| {
+        let edits_before = edits.len();
+        time += 0.05;
+        let mut events = vec![egui::Event::PointerMoved(position)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(916., 184.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::theme::install(ui.ctx());
+                let _frame = crate::kit::native_css::frame(ui);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 220.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &crate::detail::detail_view::DeviceAt(vec![0]),
+                    &mut actions,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        for action in actions {
+            if action.id == "device.setSampleSlices" {
+                let mut points: Vec<_> =
+                    action.params["points"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+                points.sort_unstable_by(f64::total_cmp);
+                points.dedup();
+                ctx.data_mut(|d| d.insert_temp(id.with("manual-points"), Arc::<[f64]>::from(points)));
+                edits.push(action);
+            } else if !action.id.starts_with("preview.") {
+                // A click on a slice plays it (preview); anything else is not expected.
+                panic!("unexpected edit {action:?}");
+            }
+        }
+        if pressed != Some(false) {
+            assert_eq!(edits.len(), edits_before, "drag preview must not dispatch project edits");
+        }
+        output
+    };
+    // The waveform at (62, 0) of a canvas drawn at (0, 0), its field 6 px in at the sides and 4 at
+    // the top and bottom.
+    let field = Rect::from_min_max(Pos2::new(68., 4.), Pos2::new(894., 92.));
+    let line = Pos2::new(SampleView::default().x(0.3, field), 80.);
+    frame(line, None);
+    let output = frame(line, None);
+    assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::ResizeHorizontal);
+    assert!(
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::Shape::LineSegment {stroke,..} if stroke.color==crate::kit::theme::studio("text-primary").gamma_multiply(0.18)))
+    );
+    frame(line, Some(true));
+    let moved = Pos2::new(SampleView::default().x(0.6, field), 80.);
+    let preview = frame(moved, None);
+    assert_eq!(ctx.data(|d| d.get_temp::<Arc<[f64]>>(id.with("manual-points"))).unwrap().as_ref(), &[0.3, 0.5]);
+    assert!(
+        preview.shapes.iter().any(|s| matches!(&s.shape,
+            egui::Shape::LineSegment { points, stroke }
+                if stroke.color == slice_line(marker_color()) && (points[0].x - moved.x).abs() < 0.01
+        )),
+        "the marker follows the pointer before the command is committed"
+    );
+    frame(moved, Some(false));
+    let points = ctx.data(|d| d.get_temp::<Arc<[f64]>>(id.with("manual-points"))).unwrap();
+    assert_eq!(points.len(), 2);
+    assert!((points[1] - 0.6).abs() < 1e-6, "{points:?}");
+    assert_eq!(points[0], 0.5);
+    frame(moved, None);
+    for _ in 0..2 {
+        frame(moved, Some(true));
+        frame(moved, Some(false));
+    }
+    assert_eq!(ctx.data(|d| d.get_temp::<Arc<[f64]>>(id.with("manual-points"))).unwrap().as_ref(), &[0.5]);
+    let empty = Pos2::new(SampleView::default().x(0.4, field), 80.);
+    frame(empty, None);
+    frame(empty, Some(true));
+    frame(empty, Some(false));
+    frame(empty, Some(true));
+    frame(empty, Some(false));
+    let points = ctx.data(|d| d.get_temp::<Arc<[f64]>>(id.with("manual-points"))).unwrap();
+    assert_eq!(points.len(), 2);
+    assert!((points[0] - 0.4).abs() < 1e-6);
+    let blank = Pos2::new(SampleView::default().x(0.7, field), 34.);
+    frame(blank, None);
+    frame(blank, Some(true));
+    // Dragging the waveform away from a line: down zooms in, sideways moves.
+    frame(blank + Vec2::new(-25., 20.), None);
+    frame(blank + Vec2::new(-25., 20.), Some(false));
+    let view =
+        ctx.data(|d| d.get_temp::<(Option<Arc<suhina_engine::AudioData>>, SampleView)>(id.with("view"))).unwrap().1;
+    assert!(view.span < 1.);
+    assert!(view.start > 0.);
+    for point in [0., 0.2, 0.4, 1.] {
+        assert!((view.point(view.x(point, field), field) - point).abs() < 1e-6);
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(id.with("view"), (Some(source.clone()), SampleView { start: 0.3, span: 4. / 48000. }))
+    });
+    frame(blank, None);
+    let peaks = ctx.data(|d| d.get_temp::<SamplePeaks>(id.with("visible-peaks"))).unwrap();
+    assert!(
+        peaks.peaks.iter().filter(|p| **p > 0.1).count() > 500,
+        "zoomed samples fill the viewport instead of leaving empty bins"
+    );
+    assert_eq!(edits.len(), 3, "navigation must not emit project edits; line drag commits once on release");
+    // Committed once on release, each its own step: no gesture.
+    assert!(edits.iter().all(|a| a.params.get("gesture").is_none()));
+    let zoomed = view.dragged(blank, Vec2::new(1e6, -1e6), field, 48000);
+    assert_eq!(zoomed, SampleView::default());
+    let zoomed = view.dragged(blank, Vec2::new(-1e6, 1e6), field, 48000);
+    assert!(zoomed.span >= 1. / 48000.);
+    assert!(zoomed.start + zoomed.span <= 1.);
+    ctx.data_mut(|d| {
+        d.insert_temp(id, Arc::new(suhina_engine::AudioData { sample_rate: 48000, channels: 1, samples: vec![0.; 32] }))
+    });
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 220.)),
+            &canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut Vec::new(),
+        )
+    });
+    output.textures_delta.clear();
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<(Option<Arc<suhina_engine::AudioData>>, SampleView)>(id.with("view"))).unwrap().1,
+        SampleView::default()
+    );
+    let snapshot_source = source.clone();
+    let mut harness =
+        egui_kittest::Harness::builder().allow_missing_glyphs().with_size(Vec2::new(916., 184.)).build_ui(move |ui| {
+            crate::kit::theme::install(ui.ctx());
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(id, snapshot_source.clone());
+                d.insert_temp(
+                    id.with("manual-points"),
+                    Arc::<[f64]>::from((1..30).map(|i| i as f64 / 30.).collect::<Vec<_>>()),
+                );
+            });
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 220.)),
+                &canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &parameters,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut Vec::new(),
+            );
+        });
+    harness.run_steps(2);
+    snapshot(&mut harness, "sampler-manual-navigation.png");
+}
+
+#[test]
+fn automatic_boundary_drag_dispatches_one_correction_on_release() {
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let canvas = panel.ui.clone().unwrap();
+    let parameters: Vec<_> = panel
+        .parameters
+        .iter()
+        .map(|parameter| {
+            let value = match parameter.id.as_str() {
+                "mode" | "slice_by" => 2.,
+                "slice_regions" => 4.,
+                _ => parameter.default,
+            };
+            GraphParameter::new(parameter, value)
+        })
+        .collect();
+    // The waveform at (62, 0) of a canvas drawn at (0, 0), its field 6 px in at the sides and 4 at
+    // the top and bottom.
+    let field = Rect::from_min_max(Pos2::new(68., 4.), Pos2::new(894., 92.));
+    let from = Pos2::new(SampleView::default().x(0.25, field), 80.);
+    let to = Pos2::new(SampleView::default().x(0.3, field), 80.);
+    let actions = pointer_gesture(&canvas, &parameters, from, Some(to));
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0].id, "device.editSampleSlice");
+    assert_eq!(actions[0].params["operation"], "move");
+    assert_eq!(actions[0].params["identity"], 1);
+    assert!((actions[0].params["point"].as_f64().unwrap() - 0.3).abs() < 1e-6);
+}
+
+#[test]
+fn slice_and_marker_edits_name_a_device_inside_a_group_by_its_path() {
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let canvas = panel.ui.clone().unwrap();
+    let with = |values: &[(&str, f64)]| -> Vec<_> {
+        panel
+            .parameters
+            .iter()
+            .map(|parameter| {
+                let value = values.iter().find(|(id, _)| *id == parameter.id).map_or(parameter.default, |(_, v)| *v);
+                GraphParameter::new(parameter, value)
+            })
+            .collect()
+    };
+    let at = crate::detail::detail_view::DeviceAt(vec![2, 0]);
+    let field = Rect::from_min_max(Pos2::new(68., 4.), Pos2::new(894., 92.));
+    let from = Pos2::new(SampleView::default().x(0.25, field), 80.);
+    let to = Pos2::new(SampleView::default().x(0.3, field), 80.);
+    // A manual boundary moved.
+    let manual = with(&[("mode", 0.), ("playback", 3.), ("slice_by", 3.), ("slice_1", 0.25)]);
+    let actions = pointer_gesture_at(&canvas, &manual, &at, from, Some(to), 1);
+    assert!(actions.iter().any(|a| a.id == "device.setSampleSlices" && a.params["device"] == "2/0"), "{actions:?}");
+    // The S marker dragged, then double-clicked back to its default.
+    let plain = with(&[]);
+    let marker = Pos2::new(68., 10.);
+    let actions = pointer_gesture_at(&canvas, &plain, &at, marker, Some(Pos2::new(68. + 206.5, 10.)), 1);
+    assert!(!actions.is_empty());
+    assert!(actions.iter().all(|a| a.params["device"] == "2/0"), "{actions:?}");
+    let actions = pointer_gesture_at(&canvas, &plain, &at, marker, None, 2);
+    assert!(actions.iter().any(|a| a.params["param"] == "start" && a.params["device"] == "2/0"), "{actions:?}");
+}
+
+#[test]
+fn boundary_dragged_past_the_end_stays_inside_the_trim() {
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let canvas = panel.ui.clone().unwrap();
+    let parameters: Vec<_> = panel
+        .parameters
+        .iter()
+        .map(|parameter| {
+            let value = match parameter.id.as_str() {
+                "mode" | "slice_by" => 2.,
+                "slice_regions" => 4.,
+                "end" => 0.6,
+                _ => parameter.default,
+            };
+            GraphParameter::new(parameter, value)
+        })
+        .collect();
+    let field = Rect::from_min_max(Pos2::new(68., 4.), Pos2::new(894., 92.));
+    let from = Pos2::new(SampleView::default().x(0.25, field), 80.);
+    let to = Pos2::new(SampleView::default().x(0.9, field), 80.);
+    let actions = pointer_gesture(&canvas, &parameters, from, Some(to));
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0].params["operation"], "move");
+    assert!((actions[0].params["point"].as_f64().unwrap() - 0.6).abs() < 1e-4, "{:?}", actions[0].params);
+    assert!(actions[0].params["point"].as_f64().unwrap() < 0.6);
+}
+
+#[test]
+fn stereo_peaks_preserve_separate_channel_levels() {
+    let source = suhina_engine::AudioData { sample_rate: 48000, channels: 2, samples: [0.1, 0.8].repeat(16) };
+    assert!(sample_channel_peaks(&source, (0, 16), Some(0)).iter().all(|peak| *peak == 0.1));
+    assert!(sample_channel_peaks(&source, (0, 16), Some(1)).iter().all(|peak| *peak == 0.8));
+}
+
+#[test]
+fn exactly_one_sampler_mode_is_selected_for_each_mode() {
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let canvas = panel.ui.as_ref().unwrap();
+    for mode in [0., 1., 2.] {
+        let parameters: Vec<_> = panel
+            .parameters
+            .iter()
+            .map(|p| GraphParameter::new(p, if p.id == "mode" { mode } else { p.default }))
+            .collect();
+        let selected: Vec<_> = canvas
+            .controls
+            .iter()
+            .filter(|c| {
+                c.x.as_ref().is_some_and(|b| b.parameter == "mode") && control_selected(c, &Values::new(&parameters))
+            })
+            .collect();
+        assert_eq!(selected.len(), 1);
+        assert!(matches!(selected[0].gesture, UiGesture::Set(target) if f64::from(target) == mode));
+    }
+}
+
+#[test]
+fn sampler_fits_fixed_height_without_shrinking_parameter_rows() {
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    let canvas = panel.ui.as_ref().unwrap();
+    for available in [168., 180., 200., 220.] {
+        let size = fitted_size(canvas, available);
+        assert_eq!(size.y, 168., "the compact sampler never grows the fixed device row");
+        let reduction = canvas.size[1] - size.y;
+        for control in &canvas.controls {
+            let [_, y, _, height] = fitted_control_bounds(control, reduction);
+            assert!(y >= 0. && y + height <= available, "{} outside {available}px: {y}+{height}", control.id);
+            if control.bounds[1] >= 138. {
+                assert_eq!(height, control.bounds[3], "parameter row must retain readable size");
+            }
+        }
+    }
+    assert_eq!(fitted_size(canvas, 120.).y, 168., "smaller hosts scroll instead of crushing controls");
+}
+
+#[test]
+fn unknown_tempo_has_a_time_grid_under_its_times_whatever_the_grid() {
+    let panel = suhina_device_registry::panel("sampler").unwrap();
+    for grid in [0., 3.] {
+        let parameters: Vec<_> = panel
+            .parameters
+            .iter()
+            .map(|p| GraphParameter::new(p, if p.id == "grid_division" { grid } else { p.default }))
+            .collect();
+        let context = egui::Context::default();
+        let mut output = context.run_ui(Default::default(), |ui| {
+            crate::kit::theme::install(ui.ctx());
+            let _frame = crate::kit::native_css::frame(ui);
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    sample_source_id(TrackId(1), 0),
+                    Arc::new(suhina_engine::AudioData { sample_rate: 48000, channels: 1, samples: vec![0.; 20544] }),
+                )
+            });
+            sample_waveform(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(832., 110.)),
+                &parameters,
+                TrackId(1),
+                0,
+                serde_json::json!(0),
+                &mut Vec::new(),
+                false,
+                None,
+            );
+        });
+        let lines = output.shapes.iter().filter(|shape| matches!(&shape.shape, egui::Shape::LineSegment { points, stroke } if points[0].x == points[1].x && *stroke == Stroke::new(1., crate::kit::theme::studio("text-primary").gamma_multiply(0.09)))).count();
+        output.textures_delta.clear();
+        // The times sit on their lines, so the lines stay with Grid off too.
+        assert!(lines > 2, "grid setting {grid}: {lines} lines");
+    }
+}
+fn snapshot<State>(harness: &mut egui_kittest::Harness<'_, State>, name: &str) {
+    if std::env::var_os("SUHINA_UI_SNAPSHOTS").is_some() {
+        harness.render().unwrap().save(format!("../../target/{name}")).unwrap();
+    }
+}
+fn click(canvas: &Arc<DeviceUi>, parameters: &[GraphParameter], position: Pos2) -> Vec<Action> {
+    pointer_gesture(canvas, parameters, position, None)
+}
+fn pointer_gesture(
+    canvas: &Arc<DeviceUi>,
+    parameters: &[GraphParameter],
+    position: Pos2,
+    drag_to: Option<Pos2>,
+) -> Vec<Action> {
+    pointer_gesture_with_clicks(canvas, parameters, position, drag_to, 1)
+}
+fn pointer_gesture_with_clicks(
+    canvas: &Arc<DeviceUi>,
+    parameters: &[GraphParameter],
+    position: Pos2,
+    drag_to: Option<Pos2>,
+    clicks: usize,
+) -> Vec<Action> {
+    let at = crate::detail::detail_view::DeviceAt(vec![0]);
+    pointer_gesture_at(canvas, parameters, &at, position, drag_to, clicks)
+}
+fn pointer_gesture_at(
+    canvas: &Arc<DeviceUi>,
+    parameters: &[GraphParameter],
+    at: &crate::detail::detail_view::DeviceAt,
+    position: Pos2,
+    drag_to: Option<Pos2>,
+    clicks: usize,
+) -> Vec<Action> {
+    let ctx = egui::Context::default();
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            sample_source_id(TrackId(1), 0),
+            Arc::new(suhina_engine::AudioData { sample_rate: 48000, channels: 1, samples: vec![0.; 1024] }),
+        )
+    });
+    let mut actions = Vec::new();
+    let mut frames = vec![(position, None), (position, Some(true))];
+    if let Some(end) = drag_to {
+        frames.push((end, None));
+    }
+    frames.push((drag_to.unwrap_or(position), Some(false)));
+    for _ in 1..clicks {
+        frames.push((position, Some(true)));
+        frames.push((position, Some(false)));
+    }
+    for (position, pressed) in frames {
+        let events = pressed.map_or_else(
+            || vec![egui::Event::PointerMoved(position)],
+            |pressed| {
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]
+            },
+        );
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(canvas.size[0] + 12., canvas.size[1] + 12.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(canvas.size[0], canvas.size[1])),
+                    canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    parameters,
+                    TrackId(1),
+                    at,
+                    &mut actions,
+                )
+            },
+        );
+        output.textures_delta.clear();
+    }
+    actions
+}
+#[test]
+fn slow_drag_on_an_integer_control_adds_up_across_frames() {
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 60.0],
+        controls: vec![CustomControl {
+            widget: None,
+            visible_when: None,
+            id: "feedback".into(),
+            name: "Feedback".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 40.0, 40.0],
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("feedback")),
+            drawing: vec![],
+        }],
+
+        ..Default::default()
+    });
+    let mut parameters = vec![GraphParameter {
+        control: suhina_device_sdk::ParameterControl::Integer,
+        max: 7.0,
+        value: 0.0,
+        ..parameter("feedback", false)
+    }];
+    let ctx = egui::Context::default();
+    let start = Pos2::new(20., 20.);
+    let mut frames = vec![(start, None), (start, Some(true))];
+    // 40 px up in 1 px steps: each step is far below half a step of the 0..7 range.
+    frames.extend((1..=40).map(|i| (start - Vec2::new(0., i as f32), None)));
+    frames.push((start - Vec2::new(0., 40.), Some(false)));
+    for (position, pressed) in frames {
+        let mut events = vec![egui::Event::PointerMoved(position)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(72., 72.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(60., 60.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &crate::detail::detail_view::DeviceAt(vec![0]),
+                    &mut actions,
+                )
+            },
+        );
+        output.textures_delta.clear();
+        // The command rounds an integer before the next frame reads it back.
+        if let Some(value) = actions.iter().filter_map(|a| a.params["value"].as_f64()).next_back() {
+            parameters[0].value = value.round();
+        }
+    }
+    assert!(parameters[0].value >= 1.0, "a slow drag must move an integer control, got {}", parameters[0].value);
+}
+#[test]
+fn two_axis_integer_drag_keeps_a_position_per_axis() {
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 60.0],
+        controls: vec![CustomControl {
+            widget: None,
+            visible_when: None,
+            id: "xy".into(),
+            name: "XY".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 40.0, 40.0],
+            gesture: UiGesture::Drag,
+            x: Some(UiBinding::new("a")),
+            y: Some(UiBinding::new("b")),
+            drawing: vec![],
+        }],
+
+        ..Default::default()
+    });
+    let mut parameters = vec![
+        GraphParameter {
+            control: suhina_device_sdk::ParameterControl::Integer,
+            max: 7.0,
+            value: 5.0,
+            ..parameter("a", false)
+        },
+        GraphParameter {
+            control: suhina_device_sdk::ParameterControl::Integer,
+            max: 7.0,
+            value: 0.0,
+            ..parameter("b", false)
+        },
+    ];
+    let ctx = egui::Context::default();
+    let start = Pos2::new(20., 20.);
+    let mut frames = vec![(start, None), (start, Some(true))];
+    frames.extend((1..=12).map(|i| (start + Vec2::new(i as f32, 0.), None)));
+    frames.push((start + Vec2::new(12., 0.), Some(false)));
+    for (position, pressed) in frames {
+        let mut events = vec![egui::Event::PointerMoved(position)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(72., 72.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(60., 60.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &crate::detail::detail_view::DeviceAt(vec![0]),
+                    &mut actions,
+                )
+            },
+        );
+        output.textures_delta.clear();
+        for action in &actions {
+            let id = action.params["param"].as_str().unwrap_or_default();
+            if let (Some(value), Some(p)) =
+                (action.params["value"].as_f64(), parameters.iter_mut().find(|p| p.id == id))
+            {
+                p.value = value.round();
+            }
+        }
+    }
+    assert!(parameters[0].value >= 5.0, "x must not read y's position, got {}", parameters[0].value);
+    assert_eq!(parameters[1].value, 0.0);
+}
+#[test]
+fn idle_log_control_does_not_emit_edits_and_xy_click_is_one_gesture() {
+    let ctx = egui::Context::default();
+    let canvas = Arc::new(DeviceUi {
+        size: [160.0, 160.0],
+        controls: vec![CustomControl {
+            widget: None,
+            visible_when: None,
+            id: "xy".into(),
+            name: "XY".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 100.0, 100.0],
+            gesture: UiGesture::Position,
+            x: Some(UiBinding { parameter: "x".into(), logarithmic: true, drag_scale: 1. }),
+            y: Some(UiBinding::new("y")),
+            drawing: vec![],
+        }],
+        ..Default::default()
+    });
+    let params = [parameter("x", true), parameter("y", false)];
+    let mut actions = Vec::new();
+    let mut frame = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, Vec2::splat(160.0)),
+                &canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &params,
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut actions,
+            )
+        });
+        output.textures_delta.clear();
+    };
+    frame(vec![]);
+    frame(vec![
+        egui::Event::PointerMoved(Pos2::new(75.0, 25.0)),
+        egui::Event::PointerButton {
+            pos: Pos2::new(75.0, 25.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ]);
+    frame(vec![egui::Event::PointerButton {
+        pos: Pos2::new(75.0, 25.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    }]);
+    assert_eq!(actions.len(), 2);
+    // Both axes in one gesture, so the click is one undo step.
+    assert!(actions[0].params["gesture"].is_string());
+    assert_eq!(actions[0].params["gesture"], actions[1].params["gesture"]);
+    assert_eq!(actions[0].params["gesture"], "xy");
+    assert!((actions[0].params["value"].as_f64().unwrap() - 3556.5588).abs() < 0.1);
+    assert_eq!(actions[1].params["value"], 0.75);
+}
+
+#[test]
+fn built_in_widget_colors_follow_the_active_theme_and_refresh_the_cache() {
+    let context = egui::Context::default();
+    let canvas = Arc::new(DeviceUi {
+        controls: vec![CustomControl {
+            widget: Some(Widget::Button { label: "On".into(), off_label: None, indicator: false }),
+            id: "on".into(),
+            name: "On".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 40.0, 12.0],
+            visible_when: None,
+            gesture: UiGesture::Toggle,
+            x: Some(UiBinding::new("enabled")),
+            y: None,
+            drawing: Vec::new(),
+        }],
+        ..DeviceUi::default()
+    });
+    // The canvas reads its colors from the sheet, whose variables the color map sets: in a frame.
+    let images = |context: &egui::Context, canvas: &Arc<DeviceUi>| {
+        let mut loaded = None;
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            let _frame = crate::kit::native_css::frame(ui);
+            loaded = Some(images(ui.ctx(), canvas));
+        });
+        output.textures_delta.clear();
+        loaded.unwrap()
+    };
+    crate::kit::theme::use_colors(&context, &crate::kit::theme::Colors::new());
+    let dark_loaded = images(&context, &canvas);
+    let accent = Color32::from_rgb(12, 34, 56);
+    crate::kit::theme::use_colors(&context, &[("accent".to_owned(), accent)].into());
+    let alternate_loaded = images(&context, &canvas);
+    assert!(!Arc::ptr_eq(&dark_loaded, &alternate_loaded));
+    assert!(
+        alternate_loaded.controls[0]
+            .iter()
+            .any(|draw| matches!(draw, Draw::Rect { color, .. } if *color == [12, 34, 56, 255]))
+    );
+    let delay = Arc::new(super::delay_example::build().unwrap().ui.unwrap());
+    let themed = images(&context, &delay);
+    let cutoff = delay.controls.iter().position(|c| c.id == "cutoff").unwrap();
+    assert!(themed.controls[cutoff].iter().any(|draw| matches!(
+        draw, Draw::Text { color, .. } if *color == rgba(crate::kit::theme::studio("text-primary"))
+    )));
+    let button = delay.controls.iter().position(|c| matches!(c.widget, Some(Widget::Button { .. }))).unwrap();
+    assert!(themed.controls[button].iter().any(|draw| matches!(
+        draw, Draw::Rect { color, .. } if *color == rgba(accent)
+    )));
+    crate::kit::theme::use_colors(&context, &crate::kit::theme::Colors::new());
+}
+
+#[test]
+fn default_canvas_background_follows_the_theme_and_authored_background_stays_fixed() {
+    let context = egui::Context::default();
+    let panel = Color32::from_rgb(11, 22, 33);
+    crate::kit::theme::use_colors(&context, &[("panel-background".to_owned(), panel)].into());
+    let default = Arc::new(DeviceUi::default());
+    let authored = Arc::new(DeviceUi { background: [44, 55, 66, 255], ..DeviceUi::default() });
+    let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+        // The canvas reads its colors from the sheet, whose variables the color map sets.
+        let _frame = crate::kit::native_css::frame(ui);
+        let mut actions = Vec::new();
+        for (x, canvas) in [(8.0, &default), (56.0, &authored)] {
+            show(
+                ui,
+                Rect::from_min_size(Pos2::new(x, 8.0), Vec2::splat(40.0)),
+                canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                &[],
+                TrackId(1),
+                &crate::detail::detail_view::DeviceAt(vec![0]),
+                &mut actions,
+            );
+        }
+    });
+    assert!(output.shapes.iter().any(|shape| matches!(
+        &shape.shape,
+        egui::Shape::Rect(rect) if rect.fill == panel
+    )));
+    assert!(output.shapes.iter().any(|shape| matches!(
+        &shape.shape,
+        egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(44, 55, 66)
+    )));
+    output.textures_delta.clear();
+    crate::kit::theme::use_colors(&context, &crate::kit::theme::Colors::new());
+}
+#[test]
+fn a_negative_that_rounds_to_zero_shows_no_minus_sign() {
+    assert_eq!(fixed(-0.0, 1), "0.0");
+    assert_eq!(fixed(-0.004, 2), "0.00");
+    assert_eq!(fixed(-0.4, 0), "0");
+    assert_eq!(fixed(-0.6, 0), "-1");
+    assert_eq!(fixed(-12.5, 1), "-12.5");
+}
+
+/// A canvas of `size` with one control over all of it, on the parameter `id`.
+fn one_control(
+    size: [f32; 2],
+    strip: bool,
+    widget: Option<Widget>,
+    gesture: UiGesture,
+    binding: UiBinding,
+) -> Arc<DeviceUi> {
+    Arc::new(DeviceUi {
+        size,
+        strip,
+        controls: vec![CustomControl {
+            widget,
+            visible_when: None,
+            id: "control".into(),
+            name: "Control".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, size[0], size[1]],
+            gesture,
+            x: Some(binding),
+            y: None,
+            drawing: vec![],
+        }],
+        ..DeviceUi::default()
+    })
+}
+
+/// Shows `canvas` over `size`, a frame for each list of events, and returns what it dispatched.
+fn frames(
+    canvas: &Arc<DeviceUi>,
+    size: Vec2,
+    parameters: &[GraphParameter],
+    frames: Vec<Vec<egui::Event>>,
+) -> Vec<Action> {
+    let ctx = egui::Context::default();
+    let at = crate::detail::detail_view::DeviceAt::at(0);
+    let mut actions = Vec::new();
+    for events in frames {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size + Vec2::splat(12.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            show(
+                ui,
+                Rect::from_min_size(Pos2::ZERO, size),
+                canvas,
+                &crate::detail::device_widgets::PanelState::none(),
+                parameters,
+                TrackId(1),
+                &at,
+                &mut actions,
+            )
+        });
+        output.textures_delta.clear();
+    }
+    actions
+}
+
+fn press(position: Pos2, pressed: bool) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(position),
+        egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        },
+    ]
+}
+
+fn key(key: egui::Key) -> Vec<egui::Event> {
+    vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]
+}
+
+/// A click at `position` that gives the control there the focus, and two frames for it to settle.
+fn click_to_focus(position: Pos2) -> Vec<Vec<egui::Event>> {
+    vec![vec![egui::Event::PointerMoved(position)], press(position, true), press(position, false), vec![], vec![]]
+}
+
+fn handle_widget() -> Option<Widget> {
+    Some(Widget::Handle {
+        color: [255, 255, 255, 255],
+        span: None,
+        offset: None,
+        dot: false,
+        relative: false,
+        hollow: false,
+    })
+}
+
+#[test]
+fn a_handles_offset_moves_where_it_is_grabbed() {
+    let mut canvas = one_control([400.0, 100.0], false, handle_widget(), UiGesture::Position, UiBinding::new("level"));
+    let control = &mut Arc::make_mut(&mut canvas).controls[0];
+    control.bounds = [0.0, 0.0, 200.0, 100.0];
+    control.widget = Some(Widget::Handle {
+        color: [255, 255, 255, 255],
+        span: None,
+        offset: Some(100.0.into()),
+        dot: false,
+        relative: false,
+        hollow: false,
+    });
+    // At half its travel, a handle over 0..200 moved by 100 is at 200, and 300 is its 1.0.
+    let (grab, to) = (Pos2::new(200.0, 50.0), Pos2::new(250.0, 50.0));
+    let events = vec![
+        vec![egui::Event::PointerMoved(grab)],
+        press(grab, true),
+        vec![egui::Event::PointerMoved(to)],
+        press(to, false),
+    ];
+    let actions = frames(&canvas, Vec2::new(400.0, 100.0), &[parameter("level", false)], events);
+    let value = last_value(&actions).expect("the handle was dragged");
+    assert!((value - 0.75).abs() < 0.01, "{value}");
+}
+
+#[test]
+fn a_relative_handle_moves_by_the_pointers_travel_and_not_to_it() {
+    let mut canvas = one_control([400.0, 100.0], false, handle_widget(), UiGesture::Position, UiBinding::new("level"));
+    let control = &mut Arc::make_mut(&mut canvas).controls[0];
+    control.bounds = [0.0, 0.0, 200.0, 100.0];
+    control.widget = Some(Widget::Handle {
+        color: [255, 255, 255, 255],
+        span: None,
+        offset: None,
+        dot: false,
+        relative: true,
+        hollow: false,
+    });
+    // Grabbed at its value, half way, and moved a quarter of its bounds: a quarter of the range on.
+    let (grab, to) = (Pos2::new(100.0, 50.0), Pos2::new(150.0, 50.0));
+    let events = vec![
+        vec![egui::Event::PointerMoved(grab)],
+        press(grab, true),
+        vec![egui::Event::PointerMoved(Pos2::new(125.0, 50.0))],
+        vec![egui::Event::PointerMoved(to)],
+        press(to, false),
+    ];
+    let actions = frames(&canvas, Vec2::new(400.0, 100.0), &[parameter("level", false)], events);
+    let value = last_value(&actions).expect("the handle was dragged");
+    assert!((value - 0.75).abs() < 0.01, "{value}");
+}
+
+#[test]
+fn a_panel_reads_the_clock_and_its_parameters_by_name() {
+    let parameters = [parameter("level", false)];
+    let values = Values { time: 2.5, ..Values::new(&parameters) };
+    assert_eq!(values.read(suhina_device_sdk::ui::TIME_ID, false, false), 2.5);
+    assert_eq!(values.read("level", false, false), parameters[0].value);
+    assert_eq!(values.read("nothing", false, false), 0.0);
+}
+
+#[test]
+fn a_point_moves_both_its_parameters_as_one_gesture() {
+    let mut canvas = one_control([200.0, 100.0], false, handle_widget(), UiGesture::Position, UiBinding::new("a"));
+    let control = &mut Arc::make_mut(&mut canvas).controls[0];
+    control.bounds = [0.0, 0.0, 200.0, 100.0];
+    control.y = Some(UiBinding::new("b"));
+    let (grab, to) = (Pos2::new(100.0, 50.0), Pos2::new(150.0, 25.0));
+    let events = vec![
+        vec![egui::Event::PointerMoved(grab)],
+        press(grab, true),
+        vec![egui::Event::PointerMoved(to)],
+        press(to, false),
+    ];
+    let parameters = [parameter("a", false), parameter("b", false)];
+    let actions = frames(&canvas, Vec2::new(200.0, 100.0), &parameters, events);
+    let last_of = |id: &str| {
+        actions
+            .iter()
+            .rev()
+            .find(|a| a.params["param"] == id)
+            .map(|a| (a.params["value"].as_f64(), a.params["gesture"].clone()))
+    };
+    let (a, gesture_a) = last_of("a").expect("the point moved along x");
+    let (b, gesture_b) = last_of("b").expect("the point moved along y");
+    assert!((a.unwrap_or(0.0) - 0.75).abs() < 0.01, "{a:?}");
+    assert!((b.unwrap_or(0.0) - 0.75).abs() < 0.01, "{b:?}");
+    assert_eq!(gesture_a, gesture_b);
+}
+
+#[test]
+fn a_negative_drag_scale_runs_a_handles_travel_the_other_way() {
+    let binding = UiBinding { drag_scale: -1.0, ..UiBinding::new("level") };
+    let mut canvas = one_control([200.0, 100.0], false, handle_widget(), UiGesture::Position, binding);
+    Arc::make_mut(&mut canvas).controls[0].bounds = [0.0, 0.0, 200.0, 100.0];
+    let (grab, to) = (Pos2::new(100.0, 50.0), Pos2::new(50.0, 50.0));
+    let events = vec![
+        vec![egui::Event::PointerMoved(grab)],
+        press(grab, true),
+        vec![egui::Event::PointerMoved(to)],
+        press(to, false),
+    ];
+    let actions = frames(&canvas, Vec2::new(200.0, 100.0), &[parameter("level", false)], events);
+    let value = last_value(&actions).expect("the handle was dragged");
+    assert!((value - 0.75).abs() < 0.01, "{value}");
+}
+
+/// Four bars 25 wide over partials `a` to `d`, with `wave` for the X binding of each.
+fn bars() -> (Arc<DeviceUi>, Vec<GraphParameter>) {
+    let mut canvas = one_control([100.0, 100.0], false, None, UiGesture::Draw(3), UiBinding::new("a"));
+    let template = canvas.controls[0].clone();
+    Arc::make_mut(&mut canvas).controls = ["a", "b", "c", "d"]
+        .iter()
+        .enumerate()
+        .map(|(i, id)| CustomControl {
+            id: format!("bar_{id}"),
+            bounds: [i as f32 * 25.0, 0.0, 25.0, 100.0],
+            x: Some(UiBinding::new("wave")),
+            y: Some(UiBinding::new(*id)),
+            ..template.clone()
+        })
+        .collect();
+    let mut parameters: Vec<GraphParameter> = ["a", "b", "c", "d"].iter().map(|id| parameter(id, false)).collect();
+    parameters.push(GraphParameter { min: 0.0, max: 3.0, value: 0.0, ..parameter("wave", false) });
+    (canvas, parameters)
+}
+
+#[test]
+fn dragging_across_bars_draws_each_of_them_as_one_undo_step() {
+    let (canvas, parameters) = bars();
+    let (from, to) = (Pos2::new(5.0, 25.0), Pos2::new(95.0, 75.0));
+    let events = vec![
+        vec![egui::Event::PointerMoved(from)],
+        press(from, true),
+        vec![egui::Event::PointerMoved(to)],
+        press(to, false),
+        vec![],
+    ];
+    let actions = frames(&canvas, Vec2::splat(100.0), &parameters, events);
+    // What the stroke set last on each bar.
+    let value_of =
+        |id: &str| actions.iter().rev().find(|a| a.params["param"] == id).and_then(|a| a.params["value"].as_f64());
+    // A straight line from the press to the release, read at each bar's middle: the fast drag
+    // leaves no bar out.
+    assert!(value_of("a").is_some_and(|v| v > 0.6), "{actions:?}");
+    assert!(value_of("b").is_some_and(|v| v > 0.5 && v < 0.75), "{actions:?}");
+    assert!(value_of("c").is_some_and(|v| v > 0.25 && v < 0.5), "{actions:?}");
+    assert!(value_of("d").is_some_and(|v| v < 0.4), "{actions:?}");
+    assert_eq!(value_of("wave"), Some(3.0), "drawing asks for the wave that plays it");
+    // One gesture, which the window ends on mouse up (#1146).
+    assert!(actions.iter().all(|a| a.params["gesture"] == actions[0].params["gesture"]));
+    assert!(actions.iter().all(|a| a.params.get("continuous").is_none()), "{actions:?}");
+}
+
+#[test]
+fn a_click_on_a_bar_sets_only_that_bar() {
+    let (canvas, parameters) = bars();
+    let at = Pos2::new(30.0, 50.0);
+    let events = vec![vec![egui::Event::PointerMoved(at)], press(at, true), press(at, false), vec![]];
+    let actions = frames(&canvas, Vec2::splat(100.0), &parameters, events);
+    assert!(actions.iter().any(|a| a.params["param"] == "b"), "{actions:?}");
+    assert!(!actions.iter().any(|a| a.params["param"] == "a" || a.params["param"] == "c"), "{actions:?}");
+}
+
+#[test]
+fn an_expand_button_goes_to_its_page_and_opens_the_panel() {
+    let mut canvas = one_control([60.0, 60.0], false, None, UiGesture::Expand(6), UiBinding::new("page"));
+    Arc::make_mut(&mut canvas).controls[0].widget =
+        Some(Widget::Button { label: "%".into(), off_label: None, indicator: false });
+    let page = GraphParameter { min: 0.0, max: 6.0, value: 0.0, ..parameter("page", false) };
+    let at = Pos2::new(30.0, 30.0);
+    let events = vec![vec![egui::Event::PointerMoved(at)], press(at, true), press(at, false), vec![]];
+    let actions = frames(&canvas, Vec2::splat(60.0), &[page], events);
+    assert_eq!(last_value(&actions), Some(6.0));
+}
+
+fn last_value(actions: &[Action]) -> Option<f64> {
+    actions.last().and_then(|a| a.params["value"].as_f64())
+}
+
+#[test]
+fn a_strip_narrower_than_its_canvas_scales_down_and_its_handles_follow() {
+    let binding = UiBinding::new("level");
+    let canvas = one_control([1200.0, 160.0], true, handle_widget(), UiGesture::Position, binding);
+    let level = parameter("level", false);
+    // The handle at half its travel is at x 300 of a strip 600 wide, not at the canvas's x 600.
+    let grab = Pos2::new(300.0, 40.0);
+    let to = Pos2::new(450.0, 40.0);
+    let events = vec![
+        vec![egui::Event::PointerMoved(grab)],
+        press(grab, true),
+        vec![egui::Event::PointerMoved(to)],
+        press(to, false),
+    ];
+    let actions = frames(&canvas, Vec2::new(600.0, 80.0), &[level], events);
+    let value = last_value(&actions).expect("the handle was dragged");
+    assert!((value - 0.75).abs() < 0.01, "{value}");
+}
+
+#[test]
+fn the_arrow_keys_move_a_focused_handle_along_its_travel() {
+    let binding = UiBinding { parameter: "hz".into(), logarithmic: true, drag_scale: 1.0 };
+    let canvas = one_control([400.0, 100.0], false, handle_widget(), UiGesture::Position, binding);
+    let hz = parameter("hz", true);
+    let size = Vec2::new(400.0, 100.0);
+    // 1 kHz is ln(50) / ln(1000) of the way from 20 Hz to 20 kHz.
+    let grab = Pos2::new(400.0 * (50.0_f32.ln() / 1000.0_f32.ln()), 50.0);
+    let mut events = click_to_focus(grab);
+    events.push(key(egui::Key::ArrowRight));
+    let value = last_value(&frames(&canvas, size, std::slice::from_ref(&hz), events)).expect("the key moved it");
+    // 1 % of three decades up from 1 kHz.
+    assert!((value - 1_071.5).abs() < 1.0, "{value}");
+    let mut events = click_to_focus(grab);
+    events.push(key(egui::Key::ArrowUp));
+    assert!(frames(&canvas, size, &[hz], events).is_empty(), "up is across a handle that moves sideways");
+}
+
+#[test]
+fn a_negative_drag_scale_steps_a_discrete_control_the_other_way() {
+    let step = |drag_scale: f32| {
+        let binding = UiBinding { parameter: "count".into(), logarithmic: false, drag_scale };
+        let canvas = one_control([60.0, 60.0], false, None, UiGesture::Drag, binding);
+        let count = GraphParameter {
+            control: suhina_device_sdk::ParameterControl::Integer,
+            min: 0.0,
+            max: 10.0,
+            value: 5.0,
+            ..parameter("count", false)
+        };
+        let mut events = click_to_focus(Pos2::new(30.0, 30.0));
+        events.push(key(egui::Key::ArrowRight));
+        last_value(&frames(&canvas, Vec2::splat(60.0), &[count], events))
+    };
+    assert_eq!(step(1.0), Some(6.0));
+    assert_eq!(step(-1.0), Some(4.0));
+}
+
+#[test]
+fn a_plot_ends_where_its_curve_leaves_the_range_and_does_not_run_along_the_edge() {
+    // Falls through the bottom (100) between x 1 and 2, stays below, comes back up between 3 and 4.
+    let points = [(0.0, 50.0), (1.0, 80.0), (2.0, 120.0), (3.0, 140.0), (4.0, 60.0)];
+    let lines = plot_inside(&points, 0.0, 100.0);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0], vec![(0.0, 50.0), (1.0, 80.0), (1.5, 100.0)]);
+    assert_eq!(lines[1], vec![(3.5, 100.0), (4.0, 60.0)]);
+    assert!(plot_inside(&[(0.0, 200.0), (1.0, 300.0)], 0.0, 100.0).is_empty(), "nothing inside, nothing drawn");
+}
+
+#[test]
+fn a_position_drag_hides_the_pointer_and_moves_from_where_it_was_pressed() {
+    use egui::{ViewportCommand, ViewportId};
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 20.0],
+        controls: vec![CustomControl {
+            widget: None,
+            visible_when: None,
+            id: "line".into(),
+            name: "Line".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 40.0, 20.0],
+            gesture: UiGesture::Position,
+            x: Some(UiBinding::new("a")),
+            y: None,
+            drawing: vec![],
+        }],
+        ..Default::default()
+    });
+    let mut parameters = vec![GraphParameter { value: 0.0, ..parameter("a", false) }];
+    let ctx = egui::Context::default();
+    let start = Pos2::new(10., 10.);
+    let mut frames = vec![(start, None), (start, Some(true))];
+    frames.extend((1..=10).map(|i| (start + Vec2::new(i as f32, 0.), None)));
+    let mut commands = Vec::new();
+    for (position, pressed) in frames {
+        let mut events = vec![egui::Event::PointerMoved(position)];
+        if let Some(pressed) = pressed {
+            events.push(egui::Event::PointerButton {
+                pos: position,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(72., 72.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::kit::widgets::release_value_drag(ui.ctx());
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(60., 20.)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    &parameters,
+                    TrackId(1),
+                    &crate::detail::detail_view::DeviceAt(vec![0]),
+                    &mut actions,
+                )
+            },
+        );
+        output.textures_delta.clear();
+        if let Some(viewport) = output.viewport_output.get(&ViewportId::ROOT) {
+            commands.extend(viewport.commands.iter().cloned());
+        }
+        if let Some(value) = actions.iter().filter_map(|a| a.params["value"].as_f64()).next_back() {
+            parameters[0].value = value;
+        }
+    }
+    assert!(commands.contains(&ViewportCommand::CursorVisible(false)), "the drag hides the pointer: {commands:?}");
+    // Pressed a quarter along the 40-point line: the value starts there and moves on with the drag.
+    assert!(parameters[0].value > 0.25, "the drag moves the value from the press, got {}", parameters[0].value);
+    assert!(parameters[0].value <= 0.5 + 1e-6, "no further than the pointer went, got {}", parameters[0].value);
+}
+
+/// The sample markers' color with no rule of a theme: the accent, which the base sheet gives the
+/// canvas (`device-canvas`'s `accent-color`).
+fn marker_color() -> Color32 {
+    crate::kit::theme::studio("accent")
+}
+
+/// The pack dropdown lists a collection's capture folders under their group's name, a line
+/// between groups, each row by its own name on one line; the chosen one reads `Group › Capture`
+/// in the box, and a row still chooses its pack's first file.
+#[test]
+fn the_pack_dropdown_groups_a_collections_captures() {
+    use egui_kittest::kittest::Queryable;
+    let set = |name: &str, file: &str| crate::detail::device_widgets::Set {
+        name: name.into(),
+        files: vec![(file.into(), format!("{file} model"))],
+    };
+    let lists = crate::detail::device_widgets::Lists {
+        models: vec![
+            set("Collection / Bright", "p/Collection/Bright/a.nam"),
+            set("Collection / Dark", "p/Collection/Dark/b.nam"),
+            set("Solo", "p/Solo/c.nam"),
+        ],
+        ..crate::detail::device_widgets::Lists::default()
+    };
+    let canvas = Arc::new(DeviceUi {
+        size: [428., 168.],
+        controls: vec![CustomControl {
+            id: "pack".into(),
+            name: "pack".into(),
+            tooltip: String::new(),
+            bounds: [0., 0., 200., 20.],
+            widget: Some(Widget::DeviceFiles { part: FileRowPart::Pack, what: "model".into() }),
+            gesture: UiGesture::Drag,
+            x: None,
+            y: None,
+            drawing: vec![],
+            visible_when: None,
+        }],
+        ..Default::default()
+    });
+    let draw = |ui: &mut egui::Ui, state: &mut (Vec<Action>, String)| {
+        crate::kit::theme::install(ui.ctx());
+        let panel_state = crate::detail::device_widgets::PanelState {
+            name: "NAM Amp Modeler".into(),
+            enabled: true,
+            file: &state.1,
+            lists: Some(&lists),
+        };
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(428., 168.)),
+            &canvas,
+            &panel_state,
+            &[],
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut state.0,
+        );
+    };
+    let mut harness = egui_kittest::Harness::builder()
+        .allow_missing_glyphs()
+        .with_size(Vec2::new(428., 168.))
+        .build_ui_state(draw, (Vec::new(), "p/Collection/Dark/b.nam".to_owned()));
+    harness.run_steps(2);
+    // The box's text, as the frame paints it.
+    let ctx = egui::Context::default();
+    let mut state = (Vec::new(), "p/Collection/Dark/b.nam".to_owned());
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| draw(ui, &mut state));
+    output.textures_delta.clear();
+    let texts: Vec<String> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains("Collection › Dark")),
+        "the chosen capture reads Group › Capture: {texts:?}"
+    );
+    harness.get_by_label("Amp Modeler: pack").click();
+    harness.run();
+    assert!(harness.query_by_label("Collection").is_some(), "the group's name heads its captures");
+    harness.get_by_label("Amp Modeler: pack: Collection / Bright").click();
+    harness.run();
+    let paths: Vec<&str> = harness
+        .state()
+        .0
+        .iter()
+        .filter(|action| action.id == "device.setNamFile")
+        .filter_map(|action| action.params.get("path").and_then(|p| p.as_str()))
+        .collect();
+    assert_eq!(paths, ["p/Collection/Bright/a.nam"], "a row chooses its pack's first file");
+}
+
+/// A dial with the device's own face (the Amp Modeler's knob) at `rect`, as the tests below draw it.
+fn image_dial_canvas() -> Arc<DeviceUi> {
+    let face = suhina_device_sdk::ui::ImageAsset::from_bytes(
+        "face",
+        include_bytes!("../../../../devices/nam-amp-modeler/panel/knob.png"),
+    )
+    .unwrap();
+    Arc::new(DeviceUi {
+        size: [60.0, 52.0],
+        assets: vec![face],
+        controls: vec![CustomControl {
+            id: "gain".into(),
+            name: "gain".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 60.0, 52.0],
+            widget: Some(Widget::Dial {
+                label: String::new(),
+                decimals: 1,
+                format: Default::default(),
+                image: Some("face".into()),
+                readout: None,
+            }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("gain")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    })
+}
+
+/// One frame of `canvas` under `skin` and `colors`: its shapes, and whether a texture it uploaded
+/// holds `color`.
+fn drawn_with(
+    canvas: &Arc<DeviceUi>,
+    skin: crate::kit::skin::Skin,
+    colors: &[(&str, Color32)],
+    color: Color32,
+) -> (Vec<egui::epaint::ClippedShape>, bool) {
+    crate::kit::skin::configure(&skin);
+    let ctx = egui::Context::default();
+    crate::kit::theme::use_colors(&ctx, &colors.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect());
+    let parameters = [parameter("gain", false)];
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(60.0, 52.0)),
+            canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut Vec::new(),
+        )
+    });
+    let painted = output.textures_delta.set.values().flat_map(|deltas| deltas.iter()).any(|delta| match &delta.image {
+        egui::ImageData::Color(image) => image.pixels.contains(&color),
+    });
+    output.textures_delta.clear();
+    crate::kit::theme::use_colors(&ctx, &crate::kit::theme::Colors::new());
+    crate::kit::skin::configure(&crate::kit::skin::Skin::default());
+    (output.shapes, painted)
+}
+
+/// A panel's sheet hides a control with `display: none`, so `@media (prefers-color-scheme: …)`
+/// picks artwork made in a light and a dark version by the variant's declared scheme.
+#[test]
+fn a_panel_picks_its_light_or_dark_artwork_by_the_declared_color_scheme() {
+    let artwork = |id: &str, color: [u8; 4]| CustomControl {
+        id: id.into(),
+        name: id.into(),
+        tooltip: String::new(),
+        bounds: [0.0, 0.0, 60.0, 52.0],
+        widget: Some(Widget::Graphic { drawing: vec![Draw::rect([0.0, 0.0, 60.0, 52.0], color)] }),
+        visible_when: None,
+        gesture: UiGesture::default(),
+        x: None,
+        y: None,
+        drawing: Vec::new(),
+    };
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 52.0],
+        style: Some(
+            "@media (prefers-color-scheme: dark) { #light-head { display: none; } } \
+             @media (prefers-color-scheme: light) { #dark-head { display: none; } }"
+                .into(),
+        ),
+        controls: vec![artwork("dark-head", [10, 20, 30, 255]), artwork("light-head", [230, 220, 210, 255])],
+        ..Default::default()
+    });
+    let filled = |shapes: &[egui::epaint::ClippedShape], fill: Color32| {
+        shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) => rect.fill == fill,
+            egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|v| v.color == fill),
+            _ => false,
+        })
+    };
+    let (dark, light) = (Color32::from_rgb(10, 20, 30), Color32::from_rgb(230, 220, 210));
+    for declared in [false, true] {
+        let skin = crate::kit::skin::Skin { light: declared, ..Default::default() };
+        let (shapes, _) = drawn_with(&canvas, skin, &[], Color32::TRANSPARENT);
+        assert_eq!((filled(&shapes, dark), filled(&shapes, light)), (!declared, declared), "light: {declared}");
+    }
+}
+
+/// A dial with the device's own face keeps it: no theme's knob artwork (`knob.body`) replaces it, since the device is styled and the theme styles only what the device
+/// leaves unstyled.
+#[test]
+fn a_themes_knob_artwork_never_replaces_a_dials_own_face() {
+    let canvas = image_dial_canvas();
+    let green = Color32::from_rgb(0x12, 0xAB, 0x34);
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\"><rect width=\"20\" height=\"20\" fill=\"#12AB34\"/></svg>";
+    let skin = crate::kit::skin::Skin { assets: [("knob.body".into(), svg.into())].into(), ..Default::default() };
+    assert!(!drawn_with(&canvas, skin, &[], green).1, "knob.body leaves the device's face");
+}
+
+/// A canvas with one toggle button bound to `on`, styled by the panel's own `style`, drawn once
+/// under a theme whose button artwork is solid red: whether the red artwork was painted, and
+/// whether any shape was filled with `fill`.
+fn button_drawn(style: Option<&str>, on: bool, fill: Color32) -> (bool, bool) {
+    button_drawn_with(style, on, fill, &[])
+}
+
+/// [`button_drawn`] with the theme's color variables (`accent`, `text-primary` …) set.
+fn button_drawn_with(style: Option<&str>, on: bool, fill: Color32, colors: &[(&str, Color32)]) -> (bool, bool) {
+    let canvas = Arc::new(DeviceUi {
+        size: [40.0, 20.0],
+        style: style.map(str::to_owned),
+        controls: vec![CustomControl {
+            id: "eq".into(),
+            name: "eq".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 40.0, 20.0],
+            widget: Some(Widget::Button { label: "EQ".into(), off_label: None, indicator: false }),
+            visible_when: None,
+            gesture: UiGesture::Toggle,
+            x: Some(UiBinding::new("on")),
+            y: None,
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let red = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\"><rect width=\"20\" height=\"20\" fill=\"#E01020\"/></svg>";
+    crate::kit::skin::configure(&crate::kit::skin::Skin {
+        assets: [("button".into(), red.into())].into(),
+        ..Default::default()
+    });
+    let ctx = egui::Context::default();
+    crate::kit::theme::use_colors(&ctx, &colors.iter().map(|(name, color)| ((*name).to_owned(), *color)).collect());
+    let mut toggle = parameter("on", false);
+    toggle.value = if on { 1.0 } else { 0.0 };
+    let parameters = [toggle];
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _frame = crate::kit::native_css::frame(ui);
+        show(
+            ui,
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(40.0, 20.0)),
+            &canvas,
+            &crate::detail::device_widgets::PanelState::none(),
+            &parameters,
+            TrackId(1),
+            &crate::detail::detail_view::DeviceAt(vec![0]),
+            &mut Vec::new(),
+        )
+    });
+    crate::kit::skin::configure(&crate::kit::skin::Skin::default());
+    crate::kit::theme::use_colors(&ctx, &crate::kit::theme::Colors::new());
+    let artwork = output.textures_delta.set.values().flat_map(|deltas| deltas.iter()).any(|delta| match &delta.image {
+        egui::ImageData::Color(image) => image.pixels.contains(&Color32::from_rgb(0xE0, 0x10, 0x20)),
+    });
+    output.textures_delta.clear();
+    (artwork, filled(&output.shapes, fill))
+}
+
+/// Whether a shape was painted in `fill`.
+fn filled(shapes: &[egui::epaint::ClippedShape], fill: Color32) -> bool {
+    shapes.iter().any(|shape| match &shape.shape {
+        egui::Shape::Rect(rect) => rect.fill == fill,
+        egui::Shape::Mesh(mesh) => mesh.vertices.iter().any(|vertex| vertex.color == fill),
+        egui::Shape::Path(path) => matches!(path.stroke.color, egui::epaint::ColorMode::Solid(color) if color == fill),
+        _ => false,
+    })
+}
+
+/// A button's label has its capitals centered in the button, whatever the font's line height,
+/// at the SDK's size and at a size a sheet gives it (#1487 B12).
+#[test]
+fn a_buttons_label_sits_centered_in_the_button() {
+    for style in [None, Some("button { font-size: 14px; }")] {
+        let canvas = Arc::new(DeviceUi {
+            size: [60.0, 52.0],
+            style: style.map(str::to_owned),
+            controls: vec![CustomControl {
+                id: "eq".into(),
+                name: "eq".into(),
+                tooltip: String::new(),
+                bounds: [10.0, 16.0, 40.0, 20.0],
+                widget: Some(Widget::Button { label: "EQ".into(), off_label: None, indicator: false }),
+                visible_when: None,
+                gesture: UiGesture::Toggle,
+                x: Some(UiBinding::new("gain")),
+                y: None,
+                drawing: Vec::new(),
+            }],
+            ..Default::default()
+        });
+        let (shapes, _) = drawn_with(&canvas, crate::kit::skin::Skin::default(), &[], Color32::TRANSPARENT);
+        let (top, bottom) = shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "EQ" => Some(text),
+                _ => None,
+            })
+            .flat_map(|text| {
+                text.galley.rows.iter().flat_map(move |row| {
+                    row.row.glyphs.iter().filter(|glyph| glyph.chr == 'E').map(move |glyph| {
+                        let top = text.pos.y + row.pos.y + glyph.pos.y + glyph.uv_rect.offset.y;
+                        (top, text.pos.y + row.pos.y + glyph.pos.y)
+                    })
+                })
+            })
+            .next()
+            .expect("the label is drawn");
+        let center = (top + bottom) / 2.0;
+        assert!((center - 26.0).abs() <= 0.75, "{style:?}: the capitals' center {center} in a button centered at 26");
+    }
+}
+
+/// `image: none` in a panel's own sheet keeps a theme's button artwork off its buttons, which
+/// then draw their CSS look; `button[checked]` styles an on button's.
+#[test]
+fn a_panels_image_none_keeps_theme_artwork_off_its_buttons() {
+    let green = Color32::from_rgb(0x12, 0xAB, 0x34);
+    let blue = Color32::from_rgb(0x20, 0x40, 0xC0);
+    // Unstyled, the theme's artwork is the button.
+    assert!(button_drawn(None, false, green).0, "the theme's button artwork");
+    let sheet = "button { image: none; background-color: #12AB34; } button[checked] { background-color: #2040C0; }";
+    assert_eq!(button_drawn(Some(sheet), false, green), (false, true), "off: the panel's own look");
+    assert_eq!(button_drawn(Some(sheet), true, blue), (false, true), "on: the panel's checked look");
+    // A sheet that styles the button but keeps artwork leaves the theme's artwork in place.
+    assert!(button_drawn(Some("button { background-color: #12AB34; }"), false, green).0);
+}
+
+/// A drawing's text takes the panel sheet's `font-size` over the theme's, so a theme with large
+/// text cannot grow a device's captions past their boxes; with no panel sheet the theme's
+/// applies, as before.
+#[test]
+fn a_panels_font_size_beats_the_themes_for_its_drawn_text() {
+    let caption = |style: Option<&str>| {
+        let canvas = Arc::new(DeviceUi {
+            size: [60.0, 20.0],
+            style: style.map(str::to_owned),
+            controls: vec![CustomControl {
+                id: "caption".into(),
+                name: "caption".into(),
+                tooltip: String::new(),
+                bounds: [0.0, 0.0, 60.0, 20.0],
+                widget: Some(Widget::Graphic {
+                    drawing: vec![Draw::Text {
+                        position: [30.0.into(), 0.0.into()],
+                        text: "Gain".into(),
+                        size: 9.0,
+                        color: [3, 1, 1, 255],
+                        parameter: None,
+                        decimals: 0,
+                        align: TextAlign::Center,
+                        format: TextFormat::Number,
+                    }],
+                }),
+                visible_when: None,
+                gesture: UiGesture::default(),
+                x: None,
+                y: None,
+                drawing: Vec::new(),
+            }],
+            ..Default::default()
+        });
+        let skin =
+            crate::kit::skin::Skin { css: Some("device-control { font-size: 20px; }".into()), ..Default::default() };
+        let (shapes, _) = drawn_with(&canvas, skin, &[], Color32::TRANSPARENT);
+        shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.job.text == "Gain" => {
+                text.galley.job.sections.first().map(|section| section.format.font_id.size)
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(caption(None), Some(20.0), "the theme's size, with no panel sheet");
+    assert_eq!(caption(Some("device-control { font-size: 9px; }")), Some(9.0), "the panel's own size");
+}
+
+/// The NAM panels' own sheets parse whole: every declaration is one the engine takes.
+#[test]
+fn the_nam_panels_sheets_parse_without_notices() {
+    for id in ["nam-amp-modeler", "nam-cab-loader"] {
+        let panel = suhina_device_registry::panel(id).unwrap();
+        let style = panel.ui.as_ref().and_then(|ui| ui.style.as_deref()).expect("the panel's sheet");
+        let sheet = suhina_style::sheet::Sheet::parse(style).unwrap();
+        assert!(sheet.notices.is_empty(), "{id}: {:?}", sheet.notices);
+    }
+}
+
+/// The Amp Modeler's black head and cream labels stay; its lit buttons and knobs' arcs take the
+/// theme's accent, so a blue theme gets blue there, not the device's old orange.
+#[test]
+fn the_amp_modelers_accent_is_the_themes() {
+    let panel = suhina_device_registry::panel("nam-amp-modeler").unwrap();
+    let style = panel.ui.as_ref().and_then(|ui| ui.style.as_deref()).expect("the amp's sheet");
+    assert!(!style.to_ascii_lowercase().contains("#ff7840"), "the old orange is gone");
+    let blue = Color32::from_rgb(0x7F, 0xB2, 0xFF);
+    assert_eq!(
+        button_drawn_with(Some(style), true, blue, &[("accent", blue)]),
+        (false, true),
+        "an on button is filled with the theme's accent"
+    );
+    let mut canvas = (*image_dial_canvas()).clone();
+    canvas.style = Some(style.to_owned());
+    let canvas = Arc::new(canvas);
+    let (shapes, _) = drawn_with(&canvas, crate::kit::skin::Skin::default(), &[("accent", blue)], Color32::TRANSPARENT);
+    assert!(filled(&shapes, blue), "the knob's value arc is the theme's accent");
+}
+
+/// A click maps the Cab Loader's Volume lane cell to the value, so the handle's centre must come
+/// to the pointer at both ends, not stop four points short of them (a review's finding: the
+/// handle travelled 26 of the cell's 34 points).
+#[test]
+fn the_cab_loaders_volume_handle_meets_a_click_at_the_lanes_ends() {
+    let panel = suhina_device_registry::panel("nam-cab-loader").unwrap();
+    let canvas = Arc::new(panel.ui.clone().expect("the cab loader has a canvas"));
+    let mut parameters: Vec<_> = panel.parameters.iter().map(|p| GraphParameter::new(p, p.default)).collect();
+    let lane = canvas.controls.iter().find(|c| c.id == "volume").expect("the cab loader's Volume lane");
+    let [left, top, width, height] = lane.bounds;
+    let size = Vec2::new(canvas.size[0], canvas.size[1]);
+    let at = crate::detail::detail_view::DeviceAt(vec![0]);
+    let blue = Color32::from_rgb(0x7F, 0xB2, 0xFF);
+    let ctx = egui::Context::default();
+    crate::kit::theme::use_colors(&ctx, &[("accent".to_owned(), blue)].into());
+    let render = |events: Vec<egui::Event>, parameters: &[GraphParameter], actions: &mut Vec<Action>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size + Vec2::splat(12.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let _frame = crate::kit::native_css::frame(ui);
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, size),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    parameters,
+                    TrackId(1),
+                    &at,
+                    actions,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        output.shapes
+    };
+    let mut actions = Vec::new();
+    for (end, click_y) in [("top", top + 0.5), ("bottom", top + height - 0.5)] {
+        let pointer = Pos2::new(left + width / 2.0, click_y);
+        actions.clear();
+        render(vec![egui::Event::PointerMoved(pointer)], &parameters, &mut actions);
+        render(press(pointer, true), &parameters, &mut actions);
+        render(press(pointer, false), &parameters, &mut actions);
+        let value = actions
+            .iter()
+            .filter(|action| action.params["param"] == "volume")
+            .filter_map(|action| action.params["value"].as_f64())
+            .next_back()
+            .unwrap_or_else(|| panic!("the {end} click changes the Volume"));
+        parameters.iter_mut().find(|p| p.id == "volume").unwrap().value = value;
+        let shapes = render(Vec::new(), &parameters, &mut actions);
+        let handle = shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == blue
+                        && (rect.rect.width() - 18.0).abs() < 0.5
+                        && (rect.rect.height() - 8.0).abs() < 0.5 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the {end} click draws the Volume handle"));
+        assert!(
+            (handle.center().y - click_y).abs() < 0.01,
+            "the {end} click at {click_y} leaves the handle's centre at {}",
+            handle.center().y
+        );
+        assert!(
+            (handle.center().x - pointer.x).abs() < 0.01,
+            "the handle is not on the pointer's column: {} at {}",
+            handle.center().x,
+            pointer.x
+        );
+    }
+}
+
+/// The pointer line over the device's face takes `knob-pointer { color }` where the theme gives
+/// one, rather than the ink worked out from the face (#1500).
+#[test]
+fn a_dials_pointer_line_takes_the_themes_knob_pointer_color() {
+    let canvas = image_dial_canvas();
+    let magenta = Color32::from_rgb(0xFF, 0x00, 0xFF);
+    let skin = crate::kit::skin::Skin { css: Some("knob-pointer { color: #FF00FF; }".into()), ..Default::default() };
+    let (shapes, _) = drawn_with(&canvas, skin, &[], Color32::TRANSPARENT);
+    let line = shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+        _ => None,
+    });
+    assert_eq!(line, Some(magenta));
+    // The panel's own sheet sets it over the theme's.
+    let mut own = (*image_dial_canvas()).clone();
+    own.style = Some("knob-pointer { color: #12AB34; }".into());
+    let skin = crate::kit::skin::Skin { css: Some("knob-pointer { color: #FF00FF; }".into()), ..Default::default() };
+    let (shapes, _) = drawn_with(&Arc::new(own), skin, &[], Color32::TRANSPARENT);
+    let line = shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::LineSegment { stroke, .. } => Some(stroke.color),
+        _ => None,
+    });
+    assert_eq!(line, Some(Color32::from_rgb(0x12, 0xAB, 0x34)), "the panel's pointer color");
+}
+
+/// A dial on a parameter in semitones steps one semitone with an arrow key and an octave with
+/// Shift, whole or not (a Sampler's pitch is continuous, a Pitch effect's whole).
+#[test]
+fn an_arrow_steps_a_semitone_dial_by_one_and_shift_by_an_octave() {
+    let canvas = Arc::new(DeviceUi {
+        size: [60.0, 60.0],
+        controls: vec![CustomControl {
+            id: "pitch".into(),
+            name: "Pitch".into(),
+            tooltip: String::new(),
+            bounds: [0.0, 0.0, 60.0, 60.0],
+            widget: Some(Widget::Dial {
+                label: String::new(),
+                decimals: 0,
+                format: Default::default(),
+                image: None,
+                readout: None,
+            }),
+            visible_when: None,
+            gesture: UiGesture::Drag,
+            x: None,
+            y: Some(UiBinding::new("pitch")),
+            drawing: Vec::new(),
+        }],
+        ..Default::default()
+    });
+    let pitch = GraphParameter {
+        unit: "st".into(),
+        min: -48.0,
+        max: 48.0,
+        value: 0.0,
+        default: 0.0,
+        ..parameter("pitch", false)
+    };
+    let center = Pos2::new(30.0, 30.0);
+    for (shift, wanted) in [(false, 1.0), (true, 12.0)] {
+        let modifiers = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+        let mut events: Vec<(Vec<egui::Event>, egui::Modifiers)> =
+            click_to_focus(center).into_iter().map(|e| (e, egui::Modifiers::NONE)).collect();
+        events.push((
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowUp,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            modifiers,
+        ));
+        let ctx = egui::Context::default();
+        let at = crate::detail::detail_view::DeviceAt::at(0);
+        let mut actions = Vec::new();
+        for (mut events, modifiers) in events {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(72.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                show(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, Vec2::splat(60.0)),
+                    &canvas,
+                    &crate::detail::device_widgets::PanelState::none(),
+                    std::slice::from_ref(&pitch),
+                    TrackId(1),
+                    &at,
+                    &mut actions,
+                )
+            });
+            output.textures_delta.clear();
+        }
+        assert_eq!(last_value(&actions), Some(wanted), "Shift {shift}");
+    }
+}
+
+/// A number typed into a dial shows on its value text under it (`0 st`): on the readout's line, as
+/// wide as the dial, not over the dial, which stays in sight. A button is its own text, so the
+/// whole button takes it.
+#[test]
+fn a_number_typed_into_a_dial_shows_on_its_readout_line() {
+    let control = |widget: Widget| CustomControl {
+        id: "pitch".into(),
+        name: "Pitch".into(),
+        tooltip: String::new(),
+        bounds: [0.0, 0.0, 60.0, 80.0],
+        widget: Some(widget),
+        visible_when: None,
+        gesture: UiGesture::Drag,
+        x: None,
+        y: Some(UiBinding::new("pitch")),
+        drawing: Vec::new(),
+    };
+    let dial = control(Widget::Dial {
+        label: "Pitch".into(),
+        decimals: 0,
+        format: Default::default(),
+        image: None,
+        readout: None,
+    });
+    let parameters = [parameter("pitch", false)];
+    let values = Values::new(&parameters);
+    let bounds = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(60.0, 80.0));
+    let drawings = dial.drawings_with_palette(&widget_palette());
+    let Some(line) = readout_line(&dial, &drawings, bounds, &values) else {
+        panic!("a dial has a readout");
+    };
+    assert_eq!((line.left(), line.right()), (bounds.left(), bounds.right()), "as wide as the dial");
+    // The SDK puts a dial's readout 16 units above its bottom, under the dial.
+    assert!((line.top() - (bounds.bottom() - 16.0)).abs() < 0.01, "{line:?}");
+    assert!(line.bottom() <= bounds.bottom(), "{line:?}");
+    let button = control(Widget::Button { label: "On".into(), off_label: None, indicator: false });
+    let drawings = button.drawings_with_palette(&widget_palette());
+    assert_eq!(readout_line(&button, &drawings, bounds, &values), None, "a button is its own text");
+}
+
+/// A number typed into a control is read in the unit its value shows in: 50 on a percentage is
+/// 50 %, 30 on a balance 30 to one side, 250 on seconds shown as milliseconds 250 ms (#1745: a
+/// typed Scale of 50 set 200 %).
+#[test]
+fn a_typed_number_is_read_in_the_unit_its_value_shows_in() {
+    use suhina_device_sdk::ui::TextFormat;
+    assert_eq!(typed_in_shown_unit(50.0, TextFormat::Percent, 1.0), 0.5);
+    assert_eq!(typed_in_shown_unit(-30.0, TextFormat::Balance, 0.0), -0.3);
+    assert_eq!(typed_in_shown_unit(250.0, TextFormat::Seconds, 0.1), 0.25);
+    assert_eq!(typed_in_shown_unit(2.0, TextFormat::Seconds, 1.5), 2.0, "shown in seconds, typed in seconds");
+    assert_eq!(typed_in_shown_unit(-6.0, TextFormat::Decibels, 0.0), -6.0);
+    assert_eq!(typed_in_shown_unit(440.0, TextFormat::Frequency, 1000.0), 440.0);
+}
+
+/// The EQ's canvas follows its room: given a taller place it grows to it (its display with it),
+/// and a shorter one keeps its own height and scrolls (#1745).
+#[test]
+fn the_eqs_canvas_grows_with_its_room() {
+    let canvas = suhina_device_eq::panel::layout().ui.expect("the compact panel");
+    assert!(follows_room(&canvas));
+    assert_eq!(fitted_size(&canvas, 300.0), Vec2::new(canvas.size[0], 300.0));
+    assert_eq!(fitted_size(&canvas, 120.0).y, canvas.size[1], "shorter: its own height");
+    let curve = canvas.controls.iter().find(|c| matches!(c.widget, Some(Widget::EqCurve))).map(|c| c.bounds);
+    let grown = canvas
+        .controls
+        .iter()
+        .find(|c| matches!(c.widget, Some(Widget::EqCurve)))
+        .map(|c| fitted_control_bounds(c, canvas.size[1] - 300.0));
+    assert_eq!(grown.map(|b| b[3]), curve.map(|b| b[3] + 300.0 - canvas.size[1]), "the display grows");
+    let scale =
+        canvas.controls.iter().find(|c| c.id == "scale").map(|c| fitted_control_bounds(c, canvas.size[1] - 300.0));
+    assert_eq!(scale, canvas.controls.iter().find(|c| c.id == "scale").map(|c| c.bounds), "Scale stays");
+    // The strip is scaled to its rect instead; growing it too would scale the growth again.
+    let strip = suhina_device_eq::panel::layout().expanded.expect("the strip");
+    assert!(!follows_room(&strip));
+    assert_eq!(fitted_size(&strip, 600.0), Vec2::from(strip.size));
+}
