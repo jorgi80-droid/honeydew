@@ -1017,8 +1017,8 @@ mod component {
     use crate::ui::clips::{Selection, place_row};
     use crate::ui::piano_roll::notes::{Geom, SnapMode};
     use crate::ui::piano_roll::{
-        BEAT_U, GHOST_ALPHA, KEYS_W, NOTE_H_U, PAST_END_GRID_ALPHA, STRIP_W, WHITE_C_MIX,
-        note_fill, PianoRoll, PianoRollAction, ROW_U, Remembered, RollOptions,
+        BEAT_U, GHOST_ALPHA, KEYS_W, PAST_END_GRID_ALPHA, STRIP_W, WHITE_C_MIX, note_fill,
+        PianoRoll, PianoRollAction, ROW_U, Remembered, RollOptions,
     };
     use crate::ui::timeline;
 
@@ -2435,9 +2435,9 @@ mod component {
 
     #[test]
     fn the_piano_roll_uses_suhina_s_strip_key_column_note_and_ghost_sizes() {
-        // 26 px strip + 60 px key column at 26.67 pt a U; a note's 4 pt bar; ghosts at 0.25.
+        // 26 px strip + 60 px key column at 26.67 pt a U; notes fill their row (Suhina note_rect);
+        // ghosts at 0.25.
         assert_eq!((STRIP_W, KEYS_W), (1.0, 2.25));
-        assert!((NOTE_H_U - 0.15).abs() < 1e-6);
         assert!((GHOST_ALPHA - 0.25).abs() < 1e-6);
     }
 
@@ -4491,9 +4491,9 @@ mod grid {
         let past = Rect::from_min_max(pos2(304.0, 48.0), pos2(1170.0, 349.0));
         let events = [n(0, 128.0, 60)];
         let (rects, ..) = painted(1.0, &|p, _, g, cx| {
-            paint_notes(p, g, (&events, &[false]), &[], Some(past), RED, cx);
+            paint_notes(p, g, (&events, &[false]), &[], Some(past), RED, true, cx);
         });
-        // The past overlay is black α90; the note is the 4 pt channel-colour bar, velocity 204.
+        // The past overlay is black α90; the note is the full-row channel-colour block, velocity 204.
         let fill = note_fill(RED, 204);
         assert_eq!(
             rects.iter().map(|r| r.1).collect::<Vec<_>>(),

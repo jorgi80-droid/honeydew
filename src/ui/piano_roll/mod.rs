@@ -11,7 +11,7 @@
 //! rows #23221F and the others #1A1917 (theme 9; derived from `background` and `module_fill` elsewhere), lit by
 //! selection and sound, 1 px `panel_hover` row lines (`border_strong` under C), the shared adaptive beat marks as
 //! 1 px `border` lines and bar lines as `border_strong`, and black α 90/255 past the loop end ([`paint_grid`],
-//! [`paint_notes`]). Notes are 4 pt bars in the channel colour centred on their rows (Camila 2026-12-07: colour in harmony with the clip's colour, 4 pt, following the keys), their brightness their velocity;
+//! [`paint_notes`]). Notes are tall blocks in the channel colour, the full row high (Suhina's note_rect; Camila 2026-12-07, after FL Studio Mobile), their brightness their velocity, each named with its key;
 //! a selected note carries a 1 px `text` inset. With Settings `Show key names` on, the key column names its in-scale
 //! keys, `C5` or `F#4` (#154: the octave as the key column's C labels). The channel's name sits at the
 //! grid's top-left, under the ruler (#154, Honeydew's own: [`paint_name`]).
@@ -178,8 +178,6 @@ const STRIP_W: f32 = 1.0;
 const KEYS_W: f32 = 2.25;
 /// A black key is this share of the key column wide (Suhina keys.rs).
 const BLACK_KEY_SHARE: f32 = 2.0 / 3.0;
-/// A note's bar is 4 pt tall (Camila: 4 / 26.67 pt a U), centred on its row.
-const NOTE_H_U: f32 = 0.15;
 /// Default beat width and key-row height, and their zoom ranges (#171, #175: zoomed out, a few hundred bars and all
 /// 128 keys fit a phone's roll; zoomed in, a 1/128 note is a U wide). Rows never shrink past filling the grid with
 /// the 128 keys.
@@ -802,6 +800,7 @@ impl PianoRoll {
             &ghosts,
             past,
             color,
+            opts.middle_c_is_c4,
             cx,
         );
         // The playhead line's slot: over the notes, under their handles, the marquee and the floating row.
@@ -2878,14 +2877,14 @@ fn paint_marks(
 }
 
 /// A note's fill: the channel colour, its brightness its velocity (Camila 2026-12-07: colour in harmony
-/// with the clip's colour, 4 pt, following the keys).
+/// with the clip's colour; Suhina's `0.4 + 0.6 · velocity/127`, velocity here /255).
 fn note_fill(color: Rgba, velocity: u8) -> Color32 {
-    color.to_color32().gamma_multiply(0.45 + 0.55 * f32::from(velocity) / 255.0)
+    color.to_color32().gamma_multiply(0.4 + 0.6 * f32::from(velocity) / 255.0)
 }
 
 /// Grid background steps 7–9: the ghost notes (their channel colour at [`GHOST_ALPHA`], plain rectangles with no
-/// name, edge or stem), black α 90/255 `past` the clip's loop end, then the notes: 4 pt bars in the channel colour centred on their
-/// rows ([`note_fill`], Camila 2026-12-07 — colour in harmony with the clip's colour, so no name fits on one), a slide note's stripes and ▶
+/// name, edge or stem), black α 90/255 `past` the clip's loop end, then the notes: tall blocks in the channel colour, the full row high
+/// ([`note_fill`], Suhina's note_rect — Camila 2026-12-07, after FL Studio Mobile), each named with its key, a slide note's stripes and ▶
 /// over its bar, and a selected note's 1 px `text` inset. A note past the loop end is dimmed to 0.45 of its fill.
 /// Honeydew notes have no per-note mute, so Suhina's dashed muted outline has nothing to attach to.
 fn paint_notes(
@@ -2895,6 +2894,7 @@ fn paint_notes(
     ghosts: &[Ghost],
     past: Option<Rect>,
     color: Rgba,
+    middle_c_is_c4: bool,
     cx: &UiCtx,
 ) {
     let (theme, m) = (cx.theme, cx.m);
@@ -2924,25 +2924,47 @@ fn paint_notes(
             continue;
         };
         let &Event::Note {
-            velocity, slide, ..
+            key,
+            velocity,
+            slide,
+            ..
         } = e
         else {
             continue;
         };
-        let r = cell(r);
-        let h = m.u(NOTE_H_U).min(r.height());
+        // Suhina's note_rect (layout.rs): a tall block, the full row high — 1 px in from the
+        // row's top and right, flush with its left and bottom. Not a 4 pt bar centred in the row.
         let bar = Rect::from_min_max(
-            pos2(r.left(), r.center().y - h / 2.0),
-            pos2(r.right(), r.center().y + h / 2.0),
+            pos2(r.left(), r.top() + px),
+            pos2((r.right() - px).max(r.left() + px), r.bottom()),
         );
         let mut fill = note_fill(color, velocity);
+        let mut dim = 1.0f32;
         if past_left.is_some_and(|left| bar.left() >= left) {
             fill = fill.gamma_multiply(0.45);
+            dim = 0.45;
         }
         painter.rect_filled(bar, 0.0, fill);
         if slide {
             paint_slide(painter, bar, text32, m);
         }
+        // Every note says which it is (Suhina drawing.rs): its key name, left + 2 px, centred
+        // vertically, in the readable ink on the note (4.5:1), clipped to the block. 9 pt
+        // (Suhina TEXT_TINY): 12 pt does not fit a 13 pt row.
+        let f = (0.4 + 0.6 * f32::from(velocity) / 255.0) * dim;
+        let fill_rgba = Rgba::rgb(color.r * f, color.g * f, color.b * f);
+        let ink = theme.text_on(fill_rgba).to_color32();
+        let name = key_name(key, true, middle_c_is_c4);
+        let font = m.font_id_pt(9.0);
+        let galley = painter.layout_no_wrap(name, font, ink);
+        painter.with_clip_rect(bar).galley(
+            pos2(
+                bar.left() + 2.0 * px,
+                bar.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            ink,
+        );
         if selected.get(i) == Some(&true) {
             painter.rect_stroke(
                 bar,
