@@ -2376,7 +2376,8 @@ fn paint_clip(
         body.vline(
             x,
             b.top()..=b.bottom(),
-            Stroke::new(px, mix(body_color, ink, 0.5).to_color32()),
+            // Suhina's paint_clip: the seam is a 1.0 pt line, not a device pixel.
+            Stroke::new(1.0, mix(body_color, ink, 0.5).to_color32()),
         );
         if pass_w < 64.0 {
             continue;
@@ -2392,12 +2393,22 @@ fn paint_clip(
     );
     let steps = lane.kind == LaneKind::Drums && lane.grid == DrumGrid::Steps;
     // Every repeat draws alike, at full ink: Suhina's paint_clip has no dimming of the non-picked
-    // repeats. The waveform steps back toward the body only while the clip itself is muted.
-    let wave_ink = if look.dimmed {
-        mix(body_color, ink, 0.6).to_color32()
+    // repeats. The content ink (notes + waveform) is Dark by default — dark on a vivid body, as
+    // notes read; light ink reads as a highlight and vanishes on the light colours. Only when the
+    // dark ink's contrast on the body is under 3.0 does it fall back to the body's readable ink.
+    // A muted clip's content steps back toward the body (60 %).
+    let dark_ink = Rgba::hex(0x141414);
+    let content_ink = if dark_ink.contrast_ratio(body_color) < 3.0 {
+        ink
     } else {
-        ink.to_color32()
+        dark_ink
     };
+    let content_ink = if look.dimmed {
+        mix(body_color, content_ink, 0.6)
+    } else {
+        content_ink
+    };
+    let wave_ink = content_ink.to_color32();
     // The content only draws where the clip is tall enough for a name plus content (the area's height
     // positive): a very short clip shows just its name, and the waveform's lanes must never get a
     // degenerate (negative-height) area. The selected outline below still draws for short clips.
@@ -2415,9 +2426,10 @@ fn paint_clip(
             }
             let span = Rect::from_x_y_ranges(x(run.start)..=x(run.end), seen.y_range());
             let painter = body.with_clip_rect(seen.intersect(span));
-            // Notes in the body's readable ink, flat: Suhina grades velocity only for ARA notes, which
-            // Honeydew has none of.
-            let note_ink = |_velocity: u8| ink.to_color32();
+            // Notes in the content ink (Suhina's paint_clip): dark by default, the body's
+            // readable ink only where dark fails 3.0 contrast; flat, since Suhina grades
+            // velocity only for ARA notes, which Honeydew has none of.
+            let note_ink = |_velocity: u8| content_ink.to_color32();
             notes(&painter, clip, steps, area, axis, note_ink, m);
             automation(&painter, clip, area, axis, ink.to_color32(), m);
             if let Some(wave) = wave {
@@ -2749,10 +2761,11 @@ pub(crate) fn sample(stops: &[Rgba; 3], t: f32) -> Rgba {
 
 /// The notes (or drum hits, keyed by pad) the clip plays where the painter's clip rect reaches, every loop pass, as
 /// bars 4 pt tall ([`NOTE_H`], FLM's thick bars) in `area`: the used pitches only, packed with no gaps for empty ones, the lowest at
-/// the bottom, a key's bar at y = bottom − 2 − (row + 1)·p, p = the area's height / (rows + 1), from the note's start,
+/// the bottom, a key's bar centred on its pitch row (Suhina's paint_clip: the row's centre is
+/// (row + 0.5) / rows down the area, the bar spanning NOTE_H / 2 either side of it), from the note's start,
 /// (its length·beat width − 1) pt wide, at least 1 pt (in a step-sequencer drum lane, `steps`, max(2t, a quarter
 /// beat)) and cut at its repeat's end, in the `ink` of its velocity. Too crowded to read (the area's height over the
-/// row count under 1 pt), no notes draw at all.
+/// row count under [`NOTE_H`], so the 4 pt bars would overlap), no notes draw at all.
 fn notes(
     painter: &Painter,
     clip: &Clip,
@@ -2811,7 +2824,6 @@ fn notes(
     let start = f64::from(clip.start_tick);
     let from = axis.tick(seen.left() - longest).max(start);
     let to = axis.tick(seen.right()).min(end_tick(clip)).ceil();
-    let p = area.height() / (row_count as f32 + 1.0);
     let base = start - (clip.offset_beats * f64::from(PPQ)).rem_euclid(lp);
     let px_ticks = f64::from(px / axis.beat_w) * f64::from(PPQ);
     // Per row, how far right its drawn notes reach. The plays come in time order, so a note that ends there too lies
@@ -2831,7 +2843,11 @@ fn notes(
             continue;
         }
         *reach = right;
-        let y = m.floor_px(area.bottom() - NOTE_H - (row as f32 + 1.0) * p);
+        // Suhina's paint_clip: a note is centred on its pitch row — the row's centre is
+        // (row + 0.5) / rows down the area, and the bar spans NOTE_H / 2 either side of it.
+        let y = m.floor_px(
+            area.bottom() - (row as f32 + 0.5) / row_count as f32 * area.height() - NOTE_H / 2.0,
+        );
         painter.rect_filled(
             Rect::from_x_y_ranges(x..=right, y..=y + NOTE_H),
             0.0,
