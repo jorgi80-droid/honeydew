@@ -2458,8 +2458,8 @@ fn arrangement_grid_lines(t0: f64, t1: f64, beat_w: f32, sig: TimeSig) -> Vec<(f
 /// over the whole `grid` — the lanes and the empty space below the last track alike. The header column right of it is
 /// [`mini_mixer::show`]'s. Each row is filled from the grid's left edge (or beat 0's x when scrolled before it) to its
 /// right edge in `moduleFill` for the `current` track and `controlFill` for the others, with a 1.0 pt `grid_major`
-/// line under it in place of the old 1-px gap. The grid lines are at least [`MIN_GRID_SPACING`] apart
-/// ([`arrangement_grid_lines`]): bar lines 2.0 pt in `grid_major`, the rest 1.0 pt in `grid_minor`.
+/// line under it in place of the old 1-px gap. The grid lines are 1.0 pt, at least [`MIN_GRID_SPACING`] apart
+/// ([`arrangement_grid_lines`]): bar lines in `grid_major`, the rest in `grid_minor` (colour only).
 fn paint_track_rows(
     painter: &Painter,
     rect: Rect,
@@ -2484,23 +2484,14 @@ fn paint_track_rows(
         };
         painter.rect_filled(lane.with_min_x(from), 0.0, fill.to_color32());
     }
-    // FLM-style dynamic grid: thin minor lines, thick major lines at the bar boundaries
-    // (which carry the ruler numbers). Bar lines are 2.0 pt in `grid_major`, the rest 1.0 pt
-    // in `grid_minor`, both on the half-point grid, over the lanes and the empty space below
-    // the last track alike. The step itself stays adaptive (at least 8 pt apart).
+    // Dynamic grid, UNIFORM thickness: every grid line is 1.0 pt on the half-point grid,
+    // over the lanes and the empty space below the last track alike. Bar lines (which carry
+    // the ruler numbers) use `grid_major`, the rest `grid_minor` — major/minor differ by
+    // colour only, no longer by thickness. The step itself stays adaptive (at least 8 pt apart).
     for (tick, bar) in arrangement_grid_lines(t0, t1, axis.beat_w, sig) {
         let x = axis.x(tick).round() + 0.5;
-        let (line, ink) = if bar {
-            (
-                Rect::from_x_y_ranges((x - 0.5)..=(x + 1.5), grid.y_range()),
-                c.grid_major,
-            )
-        } else {
-            (
-                Rect::from_x_y_ranges(x..=x + 1.0, grid.y_range()),
-                c.grid_minor,
-            )
-        };
+        let line = Rect::from_x_y_ranges(x..=x + 1.0, grid.y_range());
+        let ink = if bar { c.grid_major } else { c.grid_minor };
         grid_painter.rect_filled(line, 0.0, ink.to_color32());
     }
     // A 1.0 pt `grid_major` line under each row, replacing the 1-px background gap; drawn last so it

@@ -2344,9 +2344,9 @@ fn paint_clip(
         edge_ink.to_color32(),
     );
     // The grid shows through the body, under the waveform: lines only at the adaptive grid's positions
-    // (the background's law: coarsen the step until the lines are at least 8 pt apart). Bar lines are
-    // 2.0 pt at 20 % of the ink (the thick major lines, at the numbered bars); the rest are 1.0 pt at
-    // 10 %. The name and the content draw over them.
+    // (the background's law: coarsen the step until the lines are at least 8 pt apart). Every line is
+    // 1.0 pt; bar lines (at the numbered bars) are 20 % of the ink, the rest 10 % — major/minor
+    // differ by ink strength only, no longer by thickness. The name and the content draw over them.
     let grid_top = bar_h.map_or(b.top() + 2.0, |h| b.top() + h);
     let (beat_ink, bar_ink) = (mix(body_color, ink, 0.1), mix(body_color, ink, 0.2));
     let bar_ticks = f64::from(bar_beats) * f64::from(PPQ);
@@ -2366,10 +2366,7 @@ fn paint_clip(
         body.vline(
             x,
             grid_top..=b.bottom(),
-            Stroke::new(
-                if on_bar { 2.0 } else { 1.0 },
-                if on_bar { bar_ink } else { beat_ink }.to_color32(),
-            ),
+            Stroke::new(1.0, if on_bar { bar_ink } else { beat_ink }.to_color32()),
         );
     }
     let left = (b.left() + NAME_LEFT_PT).max(painter.clip_rect().left());
