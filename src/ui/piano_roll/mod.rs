@@ -11,7 +11,7 @@
 //! rows #23221F and the others #1A1917 (theme 9; derived from `background` and `module_fill` elsewhere), lit by
 //! selection and sound, 1 px `panel_hover` row lines (`border_strong` under C), the shared adaptive beat marks as
 //! 1 px `border` lines and bar lines as `border_strong`, and black α 90/255 past the loop end ([`paint_grid`],
-//! [`paint_notes`]). Notes are tall blocks in the channel colour, the full row high (Suhina's note_rect; Camila 2026-12-07, after FL Studio Mobile), their brightness their velocity, each named with its key;
+//! [`paint_notes`]). Notes are tall blocks in the channel colour, 1 pt in from every side so each sits centred in its row (Suhina's note_rect made symmetric; Camila 2026-12-07, after FL Studio Mobile), their brightness their velocity, each named with its key;
 //! a selected note carries a 1 px `text` inset. With Settings `Show key names` on, the key column names its in-scale
 //! keys, `C5` or `F#4` (#154: the octave as the key column's C labels). The channel's name sits at the
 //! grid's top-left, under the ruler (#154, Honeydew's own: [`paint_name`]).
@@ -2883,8 +2883,8 @@ fn note_fill(color: Rgba, velocity: u8) -> Color32 {
 }
 
 /// Grid background steps 7–9: the ghost notes (their channel colour at [`GHOST_ALPHA`], plain rectangles with no
-/// name, edge or stem), black α 90/255 `past` the clip's loop end, then the notes: tall blocks in the channel colour, the full row high
-/// ([`note_fill`], Suhina's note_rect — Camila 2026-12-07, after FL Studio Mobile), each named with its key, a slide note's stripes and ▶
+/// name, edge or stem), black α 90/255 `past` the clip's loop end, then the notes: tall blocks in the channel colour, 1 pt in from every side
+/// so each sits centred in its row (Camila 2026-12-07: symmetric; Suhina's note_rect is 1 pt in from the top and right only), each named with its key, a slide note's stripes and ▶
 /// over its bar, and a selected note's 1 px `text` inset. A note past the loop end is dimmed to 0.45 of its fill.
 /// Honeydew notes have no per-note mute, so Suhina's dashed muted outline has nothing to attach to.
 fn paint_notes(
@@ -2932,11 +2932,15 @@ fn paint_notes(
         else {
             continue;
         };
-        // Suhina's note_rect (layout.rs): a tall block, the full row high — 1 px in from the
-        // row's top and right, flush with its left and bottom. Not a 4 pt bar centred in the row.
+        // A tall block, the full row high — 1 pt in from every side, so it sits centred in its
+        // row (Camila 2026-12-07: "ga simetris"). Suhina's note_rect is 1 pt in from the top
+        // and right only, flush at the left and bottom; that reads as sitting on the row line.
         let bar = Rect::from_min_max(
-            pos2(r.left(), r.top() + px),
-            pos2((r.right() - px).max(r.left() + px), r.bottom()),
+            pos2(r.left() + 1.0, r.top() + 1.0),
+            pos2(
+                (r.right() - 1.0).max(r.left() + 1.0),
+                (r.bottom() - 1.0).max(r.top() + 1.0),
+            ),
         );
         let mut fill = note_fill(color, velocity);
         let mut dim = 1.0f32;
@@ -2959,7 +2963,7 @@ fn paint_notes(
         let galley = painter.layout_no_wrap(name, font, ink);
         painter.with_clip_rect(bar).galley(
             pos2(
-                bar.left() + 2.0 * px,
+                bar.left() + 2.0,
                 bar.center().y - galley.size().y / 2.0,
             ),
             galley,
