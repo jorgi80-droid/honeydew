@@ -188,6 +188,12 @@ pub(crate) const CORNER: f32 = 0.0625;
 /// A clip's name bar height, in points, and the least a clip's height must be to have one
 /// (Suhina's `CLIP_NAME_BAR` / `CLIP_BODY_LEAST`).
 const NAME_BAR_H: f32 = 22.0;
+/// The size of a muted clip's mark, in points (Suhina's paint_clip MUTE_MARK).
+const MUTE_MARK: f32 = 9.0;
+/// A muted clip's body (Suhina's muted_clip_gray): the base sheet's `arrangement clip[muted]`.
+const MUTED_BODY: Rgba = Rgba::hex(0xA9A6A0);
+/// The same, while the muted clip is selected.
+const MUTED_BODY_SELECTED: Rgba = Rgba::hex(0xBDBAB4);
 const BODY_LEAST: f32 = 36.0;
 /// A clip name's inset from its box's left edge, and its right edge's, in points (Suhina's name rect).
 const NAME_LEFT_PT: f32 = 7.0;
@@ -2272,7 +2278,10 @@ fn paint_clip(
     // grey while muted; its readable ink is dark on a light body, light on a dark one.
     let strength = if look.current { 0.94 } else { 0.82 };
     let body_color = if look.dimmed {
-        theme.colors.menu_fill
+        // A muted clip's body is the base sheet's muted grey (Suhina's clip_body ->
+        // muted_clip_gray): #A9A6A0, or #BDBAB4 while selected. Not menu_fill — that is a
+        // dark surface and makes a muted clip read as a hole instead of a grey clip.
+        if look.current { MUTED_BODY_SELECTED } else { MUTED_BODY }
     } else {
         mix(theme.colors.module_fill, color, strength)
     };
@@ -2333,6 +2342,29 @@ fn paint_clip(
         );
     }
     let left = (b.left() + NAME_LEFT_PT).max(painter.clip_rect().left());
+    // A clip turned off itself (clip.muted) carries a mute mark before its name: a 9 pt ring
+    // crossed by a slash, in the name's ink, centred in the name bar (or the body, when the
+    // clip is too low for a bar); the name then starts 13 pt further right (Suhina's
+    // paint_clip: MUTE_MARK, mute_mark_center, after_mute_mark, paint_mute_mark). A clip on
+    // a muted track has none — only a clip muted itself.
+    let mute_mark = clip.muted.then(|| {
+        let x = left + MUTE_MARK / 2.0;
+        match bar_h {
+            Some(bar_h) => pos2(x, b.top() + bar_h / 2.0),
+            None => pos2(x, b.center().y),
+        }
+    });
+    if let Some(center) = mute_mark {
+        let r = MUTE_MARK / 2.0 - 0.5;
+        let stroke = Stroke::new(1.25 * px, ink.to_color32());
+        body.circle_stroke(center, r, stroke);
+        let reach = r * std::f32::consts::FRAC_1_SQRT_2;
+        body.line_segment(
+            [center + vec2(-reach, reach), center + vec2(reach, -reach)],
+            stroke,
+        );
+    }
+    let left = if mute_mark.is_some() { left + MUTE_MARK + 4.0 } else { left };
     let name = match bar_h {
         Some(bar_h) => Rect::from_x_y_ranges(
             left..=b.right() - NAME_RIGHT_PT,
