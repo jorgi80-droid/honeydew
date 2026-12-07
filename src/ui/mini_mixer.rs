@@ -1,8 +1,21 @@
 //! The playlist's header column, the mini mixer when expanded: one header row per track row, drawn in theme roles. A
-//! primary row is `moduleFill`, a sub-track row `controlFill`, each followed by the 1 px `background` gap; the current
-//! channel's rows are drawn last.
+//! primary row is its track colour at 82% over `moduleFill`, a sub-track row `controlFill`, each followed by the 1 px
+//! `background` gap; the current channel's rows are drawn last.
 //!
-//! - **Colour band** (the redesign, Suhina's header): a 3 px band of the channel colour down the header's left edge.
+//! Suhina's header (`crates/ui/src/arrangement/arrangement_view/header.rs`, `header_layout.rs`), applied here
+//! without changing what any control does:
+//! - **Background**: the track colour at 82% over the header background (`--track-headerBackground` = the panel),
+//!   82 being `header_color_strength`; the current track's over `--track-headerSelectedBackground` (#3E3E4C); a
+//!   muted track's the muted grey #A9A6A0, its colour staying in the band.
+//! - **Colour band**: the track colour down the header's left edge, 6 pt wide (`COLOR_BAND`).
+//! - **Track-on toggle**: the track's number in a 30 × 16 button, light while the track is on, dimmed while muted
+//!   (Suhina's `#track-on`, `[checked]` while on); it is the mute, param 2, as before.
+//! - **`Solo`**: an "S" in a 26 × 16 button, the accent fill while soloed (`button[kind="solo"][checked]`).
+//! - **Arm**: a red ring with a filled dot while armed (Suhina's `arm_button`: ring radius min(w, h) × 0.22,
+//!   clamped 2.5–4.0, stroke 1.2).
+//! - **Volume / pan**: Suhina's fields — a capsule filled from the left to the fader-curve place with the value on
+//!   it, a flat field with centre ticks and a thin bar along its bottom — drawn by [`widgets::h_slider`]; the drag
+//!   law and the params are untouched.
 //! - **Icon cell** (primary and master rows): the left 1.5 U at full row height. Only the current channel's is filled
 //!   with the channel colour (its fill grows with the header's press), its icon in `moduleFill`; every other icon is
 //!   in the channel colour on the row. While the column is not fully expanded the cell's right edge holds two vertical
@@ -10,19 +23,18 @@
 //! - **Expanded** (c = 1 exactly, no fade): a horizontal stack over the row: header (flex) | mute 1.5 U | `Solo` 1.5 U
 //!   | pan 2.75 U | level 6 U + a 0.25 U right margin. The master has no mute or `Solo`: `Unsolo All` takes their 3 U
 //!   (1.25 U tall at most, centred), so its pan and level line up with the others'. A sub-track row is header (flex) |
-//!   slider 8.75 U + 0.25 U. Behind the stack the row's name (8 pt, right and top, text colour, middle-truncated
-//!   keeping 5 characters).
+//!   slider 8.75 U + 0.25 U. Behind the stack the row's name (8 pt, right and top, in the ink that reads on the
+//!   header fill, middle-truncated keeping 5 characters).
 //! - **Collapsed** (a collapsed track's thin row, #83, at c = 1): the name, vertically centred. A primary row keeps its
-//!   mute and `Solo` in their places, mini (#100), the mute a flat pill; the name starts past them.
-//! - **Bindings** (the mixer strip's): level param 0 (reset 0.85312), pan 1 (reset 0.5), mute 2 (the inverted pill: dot
-//!   up in the channel colour while audible), `Solo` 3 (two-state tap, then smart solo: [`mixer::smart_solo`]);
-//!   `Unsolo All` is [`mixer::unsolo_all`]; the sliders take the drag law of
-//!   [`widgets::h_slider`]. A sub-track's slider shows only on an automation lane of a module param (instance ≠ 0), in
-//!   `menuFill`, bound to that param with its reset value.
+//!   mute and `Solo` in their places, mini (#100); the name starts past them.
+//! - **Bindings** (the mixer strip's): level param 0 (reset 0.85312), pan 1 (reset 0.5), mute 2, `Solo` 3 (two-state
+//!   tap, then smart solo: [`mixer::smart_solo`]); `Unsolo All` is [`mixer::unsolo_all`]; the sliders take the drag
+//!   law of [`widgets::h_slider`]. A sub-track's slider shows only on an automation lane of a module param
+//!   (instance ≠ 0), in `menuFill`, bound to that param with its reset value.
 //!
-//! The armed-record dot keeps its place, in the record colour (Suhina: the arm is a red ring, filled when armed);
-//! the sub-tracks triangle and the current sub-track's triangle show collapsed too (they are neither controls
-//! nor labels); the expanded meters are drawn under the level slider, the left peak on the lower bar.
+//! The armed-record dot keeps its place; the sub-tracks triangle and the current sub-track's triangle show collapsed
+//! too (they are neither controls nor labels); the expanded meters are drawn under the level slider, the left peak on
+//! the lower bar.
 
 use eframe::egui::{Align2, Color32, Id, Rect, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
 use honeydew_audio::device::ModuleMeter;
@@ -30,15 +42,16 @@ use honeydew_audio::device::ModuleMeter;
 use crate::icons::{draw_icon, icon_edge};
 use crate::metrics::{FontSize, Metrics};
 use crate::midi::links;
-use crate::params::CHANNEL_PARAMS;
+use crate::params::{CHANNEL_PARAMS, channel_level_db};
 use crate::song::{AutomationTarget, ChannelKind, LaneKind, Song};
-use crate::theme::channel_color;
+use crate::theme::{Rgba, channel_color};
 use crate::ui::UiCtx;
+use crate::ui::clips::{ink_on, mix};
 use crate::ui::ctrl_menu::Touch;
 use crate::ui::layout::{Node, NodeId, Size, layout};
 use crate::ui::main_screen::{TrackRow, armed_dot};
 use crate::ui::mixer;
-use crate::ui::widgets::{self, Button, Control, ParamMenu, Pill, toggle_on};
+use crate::ui::widgets::{self, Button, Control, ParamMenu, toggle_on};
 
 /// The leaves of a row. The strip controls' ids are their channel param indices.
 pub const LEVEL: NodeId = 0;
@@ -68,13 +81,22 @@ const END_MARGIN: f32 = 0.25;
 const LABEL_INSET: f32 = 0.5;
 /// The current sub-track's triangle: its height's half and its depth.
 const CURRENT_TRIANGLE: f32 = 0.4;
-/// The disc behind the mute pill and the `Solo` text: its radius as a share of min(w, h), and its growth when pressed.
-const DISC_SHARE: f32 = 0.4;
-const PRESSED_GROWTH: f32 = 1.05;
 /// The expanded meters: their inset from the slider's ends, their bottom's from its bottom, their height's share.
 const METER_INSET: f32 = 0.5;
 const METER_BOTTOM: f32 = 0.25;
 const METER_SHARE: f32 = 1.0 / 8.0;
+/// Suhina's header: the track colour's strength over the header background (`header_color_strength` = 82),
+/// the colour band's width (`COLOR_BAND` = 6 pt), the selected header's background
+/// (`--track-headerSelectedBackground`) and a muted header's grey (`--track-headerMutedBackground`).
+const HEADER_TINT: f32 = 0.82;
+const COLOR_BAND: f32 = 6.0;
+const SELECTED_HEADER_BG: Rgba = Rgba::hex(0x3E3E4C);
+const MUTED_HEADER_GREY: Rgba = Rgba::hex(0xA9A6A0);
+/// Suhina's header buttons: the track-on toggle's width (`ON_TOGGLE` = 30), the solo button's (`SOLO` = 26),
+/// their height (the header row, `HEADER_ROW` = 16).
+const TRACK_ON_W: f32 = 30.0;
+const SOLO_BTN_W: f32 = 26.0;
+const HEADER_BUTTON_H: f32 = 16.0;
 
 /// What a header row is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,21 +221,26 @@ pub fn show(
             top..=top + row_h * row.rows() - 1.0 / m.ppp(),
         );
         let kind = RowKind::of(song, &row);
-        let ink = channel_color(song.channels[row.channel].hue, cx.theme).to_color32();
+        let channel = channel_color(song.channels[row.channel].hue, cx.theme);
+        let ink = channel.to_color32();
+        let is_current = row.channel == current;
         let painter = ui.painter().clone();
+        // Suhina's header fill: the track colour at 82% over the header background; the current track's
+        // over the selected background, a muted track's the muted grey, its colour staying in the band.
+        let muted = song.channels[row.channel].params.0[2] > 0.5;
         let fill = match kind {
             RowKind::Sub => c.control_fill,
-            _ => c.module_fill,
+            _ if muted => MUTED_HEADER_GREY,
+            _ if is_current => mix(SELECTED_HEADER_BG, channel, HEADER_TINT),
+            _ => mix(c.module_fill, channel, HEADER_TINT),
         };
         painter.rect_filled(rect, 0.0, fill.to_color32());
-        // Suhina's header: a band of the track colour down the header's left edge.
-        let band_w = 3.0 / m.ppp();
+        // Suhina's colour band: 6 pt of the track colour down the header's left edge.
         painter.rect_filled(
-            Rect::from_x_y_ranges(rect.left()..=rect.left() + band_w, rect.y_range()),
+            Rect::from_x_y_ranges(rect.left()..=rect.left() + COLOR_BAND, rect.y_range()),
             0.0,
             ink,
         );
-        let is_current = row.channel == current;
         let peaks = meter_peaks(col.meters, row.channel);
         if kind == RowKind::Sub {
             if (row.channel, row.lane) == col.current {
@@ -235,8 +262,11 @@ pub fn show(
             let scale = (cell.height() / icon_edge(1.0, m)).min(1.0);
             draw_icon(&painter, cell, row.icon, icon_ink, scale, m);
             if col.multitrack && row.armed {
+                // Suhina's arm: a red ring with the dot filled while armed.
                 let (center, radius) = armed_dot(cell, m);
-                painter.circle_filled(center, radius, crate::theme::RECORD_COLOR.to_color32());
+                let red = crate::theme::RECORD_COLOR.to_color32();
+                painter.circle_stroke(center, radius, Stroke::new(1.2, red));
+                painter.circle_filled(center, radius, red);
             }
             let ch = &song.channels[row.channel];
             if ch.lanes.len() > 1 && ch.zipped {
@@ -272,7 +302,7 @@ pub fn show(
                 Align2::RIGHT_CENTER,
                 name,
                 font,
-                c.text.to_color32(),
+                ink_on(fill, cx.theme).to_color32(),
                 5,
             );
             strip(&mut ui, cx, song, row, &mini, ink, peaks, &mut out);
@@ -284,7 +314,7 @@ pub fn show(
             Align2::RIGHT_TOP,
             name,
             font,
-            c.text.to_color32(),
+            ink_on(fill, cx.theme).to_color32(),
             5,
         );
         if kind == RowKind::Sub {
@@ -390,21 +420,14 @@ fn subtracks_triangle(cell: Rect, color: Color32, m: &Metrics) -> Shape {
     Shape::convex_polygon(points, color, Stroke::NONE)
 }
 
-/// The primary button is down on a press that began in `rect`.
-fn held(ui: &Ui, rect: Rect) -> bool {
-    ui.input(|i| {
-        let p = &i.pointer;
-        p.primary_down() && p.press_origin().is_some_and(|o| rect.contains(o))
-    })
-}
-
 /// The id of `channel`'s control `leaf`.
 fn control_id(channel: usize, leaf: NodeId) -> Id {
     Id::new("mini_mixer").with((channel, leaf))
 }
 
-/// Mute, `Solo`, pan, level and the level meters of a primary or master row, bound to its channel's strip params; a
-/// collapsed row's mute is the flat pill.
+/// Mute, `Solo`, pan, level and the level meters of a primary or master row, bound to its channel's strip params.
+/// The mute is Suhina's track-on toggle (the track's number), `Solo` its accent-lit button; both keep their
+/// params and ids, only their faces changed.
 #[allow(clippy::too_many_arguments)]
 fn strip(
     ui: &mut Ui,
@@ -428,36 +451,40 @@ fn strip(
             menu,
             ..Control::new(id, r, "", ink, default)
         };
-        let none = |_| String::new();
-        let grow = if held(ui, r) { PRESSED_GROWTH } else { 1.0 };
+        // Suhina's header buttons are 30 × 16 (track-on) and 26 × 16 (solo), centred in their leaf.
+        let button_rect = |w: f32| {
+            Rect::from_center_size(r.center(), vec2(w, HEADER_BUTTON_H.min(r.height())))
+        };
         let changed = match leaf {
             MUTE => {
-                // An invisible `moduleFill` disc behind the pill, which shows only pressed (× 1.15, radius × 1.05).
-                let disc = DISC_SHARE * r.width().min(r.height()) * grow;
-                let fill = c.module_fill.to_color32();
-                let fill = if grow > 1.0 {
-                    widgets::pressed(fill)
-                } else {
-                    fill
+                // Suhina's track-on toggle: the track's number, light while the track is on, dimmed
+                // while muted. It is the mute, param 2, as before.
+                let on = params[2] < 0.5;
+                let number = (channel + 1).to_string();
+                let b = Button {
+                    font: FontSize::Pt8,
+                    fill_on: c.text.to_color32(),
+                    fill_off: c.module_fill.to_color32(),
+                    text_on: c.background.to_color32(),
+                    text_off: Some(mix(c.text, c.background, 0.5).to_color32()),
+                    menu,
+                    ..Button::new(id, button_rect(TRACK_ON_W), &number, false, c)
                 };
-                ui.painter().circle_filled(r.center(), disc, fill);
-                let inverted = Pill {
-                    inverted: true,
-                    flat: row.collapsed,
-                    ..Pill::default()
-                };
-                widgets::pill_toggle(ui, cx, &control(0.0), inverted, &mut params[2], none)
-                    .changed()
+                let clicked = widgets::button(ui, cx, &b, on).clicked();
+                if clicked {
+                    params[2] = if on { 1.0 } else { 0.0 };
+                }
+                clicked
             }
             SOLO => {
                 let on = toggle_on(params[3]);
                 let b = Button {
                     font: FontSize::Pt8,
-                    shape: 2.0 * DISC_SHARE * grow,
+                    fill_on: c.accent.to_color32(),
                     fill_off: c.module_fill.to_color32(),
-                    text_on: c.module_fill.to_color32(),
+                    text_on: c.text_on_accent.to_color32(),
                     menu,
-                    ..Button::new(id, r, "Solo", true, c)
+                    ..Button::new(id, button_rect(SOLO_BTN_W), "Solo", false, c)
                 };
                 let clicked = widgets::button(ui, cx, &b, on).clicked();
                 if clicked {
@@ -475,7 +502,10 @@ fn strip(
                     ui.painter().rect_filled(bar, 0.0, ink);
                 }
                 let level = |v| CHANNEL_PARAMS[0].display_text(v);
-                widgets::h_slider(ui, cx, &control(widgets::UNITY), &mut params[0], level).changed()
+                let mut control = control(widgets::UNITY);
+                control.fill_map =
+                    Some(|v| widgets::volume_position(f64::from(channel_level_db(v))));
+                widgets::h_slider(ui, cx, &control, &mut params[0], level).changed()
             }
         };
         let target = AutomationTarget {

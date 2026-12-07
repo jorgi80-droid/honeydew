@@ -11,7 +11,8 @@ use eframe::egui::Color32;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Fixed (not themeable) record colour, `#FF0000`.
-pub const RECORD_COLOR: Rgba = Rgba::hex(0xFF0000);
+/// Suhina's `--recording`: the arm and record red.
+pub const RECORD_COLOR: Rgba = Rgba::hex(0xE5484D);
 /// Alpha of disabled items and controls: shown in place, dimmed and inert.
 pub const DISABLED_ALPHA: f32 = 0.3;
 /// Fixed fully transparent colour, `#00000000`.
@@ -154,18 +155,25 @@ impl ThemeColors {
         visuals.menu_corner_radius = CornerRadius::ZERO;
         visuals.window_shadow = eframe::egui::epaint::Shadow::NONE;
         visuals.popup_shadow = eframe::egui::epaint::Shadow::NONE;
-        visuals.panel_fill = self.background.to_color32();
-        visuals.window_fill = self.menu_fill.to_color32();
+        // Suhina's `sheet_visuals` (`kit/theme.rs`): the panels and windows are the panel background
+        // (`widget[kind="window"]`), the fields the window background, the selection the checked widget's
+        // background with a hairline accent stroke, the window's edge the border. In Honeydew's roles:
+        // panel = `moduleFill`, field = `background`, border = `controlFill`, selection = the hover fill
+        // (`menuFill` is the closest role; the sheet's checked background `--control-activeBackground`
+        // #4B4A46 has no role yet — see the token gap in `PORTING.md`).
+        visuals.panel_fill = self.module_fill.to_color32();
+        visuals.window_fill = self.module_fill.to_color32();
         visuals.faint_bg_color = self.module_fill.to_color32();
         visuals.extreme_bg_color = self.background.to_color32();
-        visuals.selection.bg_fill = self.accent.to_color32();
-        visuals.selection.stroke = Stroke::new(1.0, self.text_on_accent.to_color32());
+        visuals.window_stroke = Stroke::new(1.0, self.control_fill.to_color32());
+        visuals.selection.bg_fill = self.menu_fill.to_color32();
+        visuals.selection.stroke = Stroke::new(1.0, self.accent.to_color32());
         for (widget, fill) in [
             (&mut visuals.widgets.noninteractive, self.module_fill),
             (&mut visuals.widgets.inactive, self.control_fill),
             (&mut visuals.widgets.hovered, self.menu_fill),
             (&mut visuals.widgets.active, self.menu_fill),
-            (&mut visuals.widgets.open, self.control_fill),
+            (&mut visuals.widgets.open, self.menu_fill),
         ] {
             widget.bg_fill = fill.to_color32();
             widget.weak_bg_fill = fill.to_color32();
@@ -331,7 +339,7 @@ pub fn builtin_themes() -> Vec<Theme> {
     let clay_keys = Some([0xC5CAD7, 0x211D20, 0x9A98A4, 0x807981]);
     let clay_options = Some([0.90, 0.63, 1.00, 0.153]);
 
-    [
+    let mut themes: Vec<Theme> = [
         row(
             0,
             "Classic Gray",
@@ -412,7 +420,11 @@ pub fn builtin_themes() -> Vec<Theme> {
     ]
     .into_iter()
     .map(RawTheme::resolve)
-    .collect()
+    .collect();
+    // Suhina's `--text-inverse`: the ink on the iris accent (the row leaves `text_on_accent` unset,
+    // which would resolve to the dark-slate default).
+    themes[9].colors.text_on_accent = Rgba::hex(0x1D1C1A);
+    themes
 }
 
 /// The user folder's folder of theme files, each `<name>.json` in the theme JSON: the theme creator's `Save` writes
@@ -754,7 +766,7 @@ mod tests {
             Rgba::hex(0x21272B).to_color32(),
             Color32::from_rgb(0x21, 0x27, 0x2B)
         );
-        assert_eq!(RECORD_COLOR.to_color32(), Color32::from_rgb(255, 0, 0));
+        assert_eq!(RECORD_COLOR.to_color32(), Color32::from_rgb(229, 72, 77));
         assert_eq!(TRANSPARENT.to_color32(), Color32::TRANSPARENT);
     }
 }

@@ -9,6 +9,7 @@ use super::*;
 use crate::metrics::{DEFAULT_UI_SCALE, Metrics};
 use crate::song::SynthKind;
 use crate::theme::theme_by_id;
+use crate::ui::clips::{ink_on, mix};
 use crate::ui::main_screen::track_rows;
 use crate::ui::offscreen::Offscreen;
 
@@ -301,8 +302,21 @@ fn row(i: usize, w: f32) -> Rect {
     r(0.0, i as f32 * ROW_H, w, (i + 1) as f32 * ROW_H - 1.0)
 }
 
+/// A primary row's header fill: its track colour at 82% over `moduleFill`, the current track's over the
+/// selected background.
+fn header_fill(rig: &Rig, channel: usize, current: bool) -> Color32 {
+    let theme = theme_by_id(0);
+    let channel = channel_color(rig.song.channels[channel].hue, &theme);
+    let fill = if current {
+        mix(SELECTED_HEADER_BG, channel, HEADER_TINT)
+    } else {
+        mix(colors().module_fill, channel, HEADER_TINT)
+    };
+    fill.to_color32()
+}
+
 #[test]
-fn rows_are_module_fill_and_sub_tracks_control_fill_never_the_channel_colour() {
+fn rows_are_the_tinted_header_fill_and_sub_tracks_control_fill_never_the_channel_colour() {
     // Rows: master, the synth, its two automation tracks, the drums.
     for expanded in [false, true] {
         let rig = Rig::new(expanded);
@@ -310,14 +324,14 @@ fn rows_are_module_fill_and_sub_tracks_control_fill_never_the_channel_colour() {
         let c = colors();
         let rects = rig.rects();
         for (i, fill) in [
-            (0, c.module_fill),
-            (1, c.module_fill),
-            (2, c.control_fill),
-            (3, c.control_fill),
-            (4, c.module_fill),
+            (0, header_fill(&rig, 0, false)),
+            (1, header_fill(&rig, 1, true)),
+            (2, c.control_fill.to_color32()),
+            (3, c.control_fill.to_color32()),
+            (4, header_fill(&rig, 2, false)),
         ] {
             assert!(
-                rects.contains(&(row(i, w), fill.to_color32())),
+                rects.contains(&(row(i, w), fill)),
                 "row {i}, expanded {expanded}"
             );
         }
@@ -432,7 +446,7 @@ fn controls_and_labels_show_only_at_c_1() {
 }
 
 #[test]
-fn the_name_is_8_pt_right_and_top_in_the_text_colour_with_the_kinds_default() {
+fn the_name_is_8_pt_right_and_top_in_the_ink_that_reads_on_the_header_fill_with_the_kinds_default() {
     let mut rig = Rig::new(true);
     rig.song.channels[2].name = String::new();
     rig.song.add_channel(ChannelKind::EffectTrack);
@@ -440,9 +454,26 @@ fn the_name_is_8_pt_right_and_top_in_the_text_colour_with_the_kinds_default() {
     rig.frame(vec![]);
     let texts = rig.texts();
     let find = |label: &str| texts.iter().find(|t| t.0 == label).cloned().expect(label);
-    // 8 pt at U = 32: floor(32·8/16) = 16 px.
+    // 8 pt at U = 32: floor(32·8/16) = 16 px. The name's ink reads on the tinted header fill.
+    let theme = theme_by_id(0);
+    let name_ink = |channel: usize, current: bool| {
+        let fill = if current {
+            mix(
+                SELECTED_HEADER_BG,
+                channel_color(rig.song.channels[channel].hue, &theme),
+                HEADER_TINT,
+            )
+        } else {
+            mix(
+                colors().module_fill,
+                channel_color(rig.song.channels[channel].hue, &theme),
+                HEADER_TINT,
+            )
+        };
+        ink_on(fill, &theme).to_color32()
+    };
     let (_, color, size, rect) = find("MiniSynth");
-    assert_eq!((color, size), (colors().text.to_color32(), 16.0));
+    assert_eq!((color, size), (name_ink(1, true), 16.0));
     // Right-aligned 0.5 U from the row's right edge, its top t below the row's.
     assert!(
         (rect.right() - (13.5 * U - 0.5 * U)).abs() < 1.0,
@@ -450,7 +481,7 @@ fn the_name_is_8_pt_right_and_top_in_the_text_colour_with_the_kinds_default() {
     );
     assert!((rect.top() - (ROW_H + T)).abs() < 1e-3, "{rect:?}");
     find("MASTER");
-    assert_eq!(find("CHANNEL").1, colors().text.to_color32());
+    assert_eq!(find("CHANNEL").1, name_ink(2, false));
     find("AUX");
     // A sub-track row shows its track's name.
     let label = rig.song.channels[1].lanes[1].label.clone();
@@ -481,18 +512,33 @@ fn part(kind: RowKind, i: usize, id: NodeId) -> Rect {
         .1
 }
 
+/// Suhina's header buttons: the track-on toggle (30 × 16) and `Solo` (26 × 16), centred in their leaf.
+fn header_button(leaf: Rect, w: f32) -> Rect {
+    Rect::from_center_size(leaf.center(), vec2(w, HEADER_BUTTON_H.min(leaf.height())))
+}
+
 #[test]
-fn mute_is_the_inverted_pill_and_a_tap_toggles_param_2() {
+fn mute_is_the_track_number_button_light_while_on_and_a_tap_toggles_param_2() {
     let mut rig = Rig::new(true);
     let mute = part(RowKind::Primary, 1, MUTE);
-    let dot = |rig: &Rig| {
-        (rig.circles().into_iter())
-            .find(|c| mute.contains(c.0) && c.1 == 2.0 * T)
-            .map(|c| (c.0.y - mute.center().y, c.2))
-            .unwrap()
+    let button = header_button(mute, TRACK_ON_W);
+    let look = |rig: &Rig| {
+        let fill = (rig.rects().into_iter())
+            .find(|&(r, _)| r == button)
+            .map(|(_, f)| f)
+            .unwrap();
+        let label = (rig.texts().into_iter())
+            .find(|t| t.0 == "2" && button.contains(t.3.center()))
+            .unwrap();
+        (fill, label.1, label.2)
     };
-    // Mute 0, audible: the dot up (−4t) in the channel colour.
-    assert_eq!(dot(&rig), (-4.0 * T, rig.ink(1)));
+    let (text, module_fill, background) = (
+        colors().text.to_color32(),
+        colors().module_fill.to_color32(),
+        colors().background.to_color32(),
+    );
+    // Mute 0, audible: a light button, the track's number in the dark background colour; 8 pt (16 px).
+    assert_eq!(look(&rig), (text, background, 16.0));
     rig.tap(mute.center());
     let target = AutomationTarget {
         instance_id: 0,
@@ -500,56 +546,42 @@ fn mute_is_the_inverted_pill_and_a_tap_toggles_param_2() {
     };
     assert_eq!(rig.changes, [(1, target, 1.0)]);
     assert_eq!(rig.song.channels[1].params.0[2], 1.0);
-    // Muted: down (+4t) in `menuFill`.
-    assert_eq!(dot(&rig), (4.0 * T, colors().menu_fill.to_color32()));
+    // Off the button (a hovered one is lit): a `moduleFill` button, the number dimmed toward the background.
+    rig.frame(vec![Event::PointerMoved(pos2(1000.0, 500.0))]);
+    let dim = mix(colors().text, colors().background, 0.5).to_color32();
+    assert_eq!(look(&rig), (module_fill, dim, 16.0));
     // The touch goes to the app's recent control.
     assert_eq!(rig.touch.map(|t| (t.0, t.1.target)), Some((1, target)));
 }
 
 #[test]
-fn the_invisible_disc_behind_the_pill_shows_while_pressed() {
-    let mut rig = Rig::new(true);
-    let mute = part(RowKind::Primary, 1, MUTE);
-    let disc = |rig: &Rig| {
-        (rig.circles().into_iter())
-            .find(|c| c.0 == mute.center() && c.1 > 2.0 * T)
-            .map(|c| (c.1, c.2))
-            .unwrap()
-    };
-    let r0 = 0.4 * mute.width().min(mute.height());
-    assert_eq!(disc(&rig), (r0, colors().module_fill.to_color32()));
-    rig.frame(vec![Event::PointerMoved(mute.center())]);
-    rig.button(mute.center(), true);
-    rig.frame(vec![]);
-    let pressed = widgets::pressed(colors().module_fill.to_color32());
-    assert_eq!(disc(&rig), (r0 * 1.05, pressed));
-}
-
-#[test]
-fn solo_is_a_text_disc_with_module_fill_text_while_on_and_a_tap_toggles_param_3() {
+fn solo_is_a_rect_button_with_the_accent_fill_while_on_and_a_tap_toggles_param_3() {
     let mut rig = Rig::new(true);
     let solo = part(RowKind::Primary, 1, SOLO);
-    let (text, module_fill) = (
+    let button = header_button(solo, SOLO_BTN_W);
+    let (text, module_fill, accent, on_accent) = (
         colors().text.to_color32(),
         colors().module_fill.to_color32(),
+        colors().accent.to_color32(),
+        colors().text_on_accent.to_color32(),
     );
     let look = |rig: &Rig| {
-        let disc = (rig.circles().into_iter())
-            .find(|c| c.0 == solo.center())
+        let fill = (rig.rects().into_iter())
+            .find(|&(r, _)| r == button)
+            .map(|(_, f)| f)
             .unwrap();
         let label = (rig.texts().into_iter())
-            .find(|t| t.0 == "Solo" && solo.contains(t.3.center()))
+            .find(|t| t.0 == "Solo" && button.contains(t.3.center()))
             .unwrap();
-        (disc.1, disc.2, label.1, label.2)
+        (fill, label.1, label.2)
     };
-    let r = 0.4 * solo.width().min(solo.height());
-    // Off: an invisible `moduleFill` disc under `text`; 8 pt (16 px).
-    assert_eq!(look(&rig), (r, module_fill, text, 16.0));
+    // Off: a `moduleFill` button under `text`; 8 pt (16 px).
+    assert_eq!(look(&rig), (module_fill, text, 16.0));
     rig.tap(solo.center());
     assert_eq!(rig.song.channels[1].params.0[3], 1.0);
-    // Off the button (a hovered one is lit).
+    // Off the button (a hovered one is lit): the accent fill, the label in the accent's text colour.
     rig.frame(vec![Event::PointerMoved(pos2(1000.0, 500.0))]);
-    assert_eq!(look(&rig), (r, text, module_fill, 16.0));
+    assert_eq!(look(&rig), (accent, on_accent, 16.0));
     // Not exclusive: the drums' Solo goes on too, the synth's stays.
     rig.tap(part(RowKind::Primary, 4, SOLO).center());
     assert_eq!(
@@ -598,7 +630,7 @@ fn pan_and_level_follow_the_finger_one_to_one_and_a_double_tap_resets_them() {
 }
 
 #[test]
-fn the_sliders_are_3t_tracks_whose_thumbs_grow_from_4_5t_to_5_985t() {
+fn the_sliders_are_suhina_fields_a_capsule_for_level_a_flat_field_for_pan() {
     let mut rig = Rig::new(true);
     rig.song.channels[1].params.0[1] = 1.0;
     rig.song.channels[1].params.0[0] = 0.0;
@@ -607,33 +639,42 @@ fn the_sliders_are_3t_tracks_whose_thumbs_grow_from_4_5t_to_5_985t() {
         part(RowKind::Primary, 1, PAN),
         part(RowKind::Primary, 1, LEVEL),
     );
-    let control_fill = colors().control_fill.to_color32();
-    let thumb = |at: Rect| {
-        (rig.circles().into_iter())
-            .filter(|c| at.contains(c.0) && c.2 == control_fill)
-            .map(|c| c.1)
-            .next()
-            .unwrap()
-    };
-    // Pan at the far right of a bipolar range: 5.985 t. Level at 0: 4.5 t.
-    assert!((thumb(pan) - 5.985 * T).abs() < 1e-3);
-    assert!((thumb(level) - 4.5 * T).abs() < 1e-3);
-    // The tracks: 3t tall, centred, 0.5 U in.
-    let tracks: Vec<Rect> = (rig.rects().into_iter())
-        .filter(|&(rr, f)| {
-            f == control_fill && rr.height() == 3.0 * T && level.contains(rr.center())
-        })
-        .map(|p| p.0)
-        .collect();
-    assert_eq!(
-        tracks,
-        [r(
-            level.left() + 0.5 * U,
-            level.center().y - 3.0,
-            level.right() - 0.5 * U,
-            level.center().y + 3.0
-        )]
+    let (control_fill, text) = (
+        colors().control_fill.to_color32(),
+        colors().text.to_color32(),
     );
+    // No thumbs on the fields: the value sits on the field, not on a disc.
+    assert!(
+        !(rig.circles().into_iter())
+            .any(|c| pan.contains(c.0) || level.contains(c.0))
+    );
+    // The fields: 16 pt tall, centred, 0.5 U in, in `controlFill`.
+    let field = |leaf: Rect| {
+        r(
+            leaf.left() + 0.5 * U,
+            leaf.center().y - 8.0,
+            leaf.right() - 0.5 * U,
+            leaf.center().y + 8.0,
+        )
+    };
+    assert!(rig.rects().contains(&(field(level), control_fill)));
+    assert!(rig.rects().contains(&(field(pan), control_fill)));
+    // Pan at the far right: the thin bar along the field's bottom, from its centre (rounded to the half
+    // point) to its right end.
+    assert!(rig.rects().contains(&(
+        r(
+            pan.center().x.round() - 0.5,
+            pan.center().y + 8.0 - 2.0,
+            pan.right() - 0.5 * U,
+            pan.center().y + 8.0
+        ),
+        text
+    )));
+    // Level at 0: no fill; its value reads "-inf." on the track, in the text colour.
+    let value = (rig.texts().into_iter())
+        .find(|t| t.0 == "-inf." && level.contains(t.3.center()))
+        .unwrap();
+    assert_eq!(value.1, text);
 }
 
 fn peak(channel: usize, left: f32, right: f32) -> ModuleMeter {
@@ -771,20 +812,24 @@ fn a_module_param_track_shows_a_menu_fill_slider_bound_to_the_param() {
     // Row 2 is the Pan lane (channel scope: no slider), row 3 the module lane.
     let target = module(&rig.song);
     let (pan, module) = (part(RowKind::Sub, 2, SLIDER), part(RowKind::Sub, 3, SLIDER));
-    let in_rect = |at: Rect| {
-        (rig.circles().into_iter())
-            .filter(|c| at.contains(c.0))
-            .count()
+    // Suhina's field: a 16 pt capsule in `menuFill`, no thumb; the Pan lane has no field at all.
+    let field = |leaf: Rect| {
+        r(
+            leaf.left() + 0.5 * U,
+            leaf.center().y - 8.0,
+            leaf.right() - 0.5 * U,
+            leaf.center().y + 8.0,
+        )
     };
-    assert_eq!(in_rect(pan), 0);
-    assert_eq!(in_rect(module), 2);
-    let track = (rig.rects().into_iter())
-        .find(|&(rr, _)| rr.height() == 3.0 * T && module.contains(rr.center()));
-    assert_eq!(track.map(|t| t.1), Some(menu_fill));
-    let rim = (rig.circles().into_iter())
-        .find(|c| module.contains(c.0))
-        .map(|c| c.2);
-    assert_eq!(rim, Some(menu_fill));
+    assert!(rig.rects().contains(&(field(module), menu_fill)));
+    assert!(
+        !(rig.rects().into_iter())
+            .any(|(rr, _)| rr.height() == 16.0 && pan.contains(rr.center()))
+    );
+    // No thumb on the module slider either.
+    assert!(
+        !(rig.circles().into_iter()).any(|c| module.contains(c.0))
+    );
     // It shows the live value and sets it.
     let v0 = rig.song.channels[1].param(target).unwrap();
     let len = module.width() - U;
@@ -803,30 +848,28 @@ fn a_module_param_track_shows_a_menu_fill_slider_bound_to_the_param() {
 }
 
 #[test]
-fn an_armed_channel_keeps_its_dot_in_the_record_colour() {
+fn an_armed_channel_keeps_its_ring_and_dot_in_the_record_colour() {
     let mut rig = Rig::new(false);
     rig.song.add_channel(ChannelKind::AudioRecord);
     rig.song.channels[3].file.record_armed = true;
     rig.multitrack = true;
     rig.frame(vec![]);
     let cell = row(5, 1.5 * U);
-    let dot = (rig.circles().into_iter())
-        .find(|c| (c.1 - 0.1 * U).abs() < 1e-3)
-        .unwrap();
-    assert_eq!(
-        (dot.0, dot.2),
-        (
-            cell.min + vec2(0.3 * U, 0.3 * U),
-            crate::theme::RECORD_COLOR.to_color32()
-        )
-    );
+    let centre = cell.min + vec2(0.3 * U, 0.3 * U);
+    let at = (rig.circles().into_iter())
+        .filter(|c| (c.1 - 0.1 * U).abs() < 1e-3 && c.0 == centre)
+        .collect::<Vec<_>>();
+    // Suhina's arm: the ring (an unfilled circle) and the filled dot, both in the record colour.
+    assert_eq!(at.len(), 2, "{at:?}");
+    assert!(at.iter().any(|c| c.2 == crate::theme::RECORD_COLOR.to_color32()));
+    assert!(at.iter().any(|c| c.2 == Color32::TRANSPARENT));
 }
 
 #[test]
-fn each_header_row_has_a_3_px_band_of_its_channel_colour_down_its_left_edge() {
+fn each_header_row_has_a_6_pt_band_of_its_channel_colour_down_its_left_edge() {
     let rig = Rig::new(true);
     // Row 1 is channel 1 (MiniSynth, the current channel): the band at its left edge, a row tall less the gap.
-    assert!(rig.rects().contains(&(row(1, 3.0), rig.ink(1))));
+    assert!(rig.rects().contains(&(row(1, 6.0), rig.ink(1))));
 }
 
 #[test]

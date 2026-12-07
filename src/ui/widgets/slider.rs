@@ -1,15 +1,67 @@
 //! Vertical and horizontal sliders.
 //! The horizontal one is the vertical one turned on its side: same strips, the track runs left to right.
+//!
+//! A horizontal slider's face is Suhina's field: a volume is a capsule ([`level_bar`]) filled from the left up
+//! to the level with its value on it, a pan is a flat field with centre ticks and a thin bar along its bottom
+//! ([`pan_field`]). The drag law, the ids and the parameters are untouched; only the face changed.
 
-use eframe::egui::{Pos2, Rect, Response, Ui, vec2};
+use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Response, Ui, pos2, vec2};
 
 use super::{Control, Law, drag_control, growth, hovered, primary_down_on};
+use crate::metrics::FontSize;
 use crate::ui::UiCtx;
 
 /// Alpha of the channel halo around the track while the slider is touched or hovered.
 pub(super) const HALO: f32 = 0.4;
 /// Width of that halo, in device pixels.
 pub(super) const HALO_PX: f32 = 2.0;
+/// A horizontal field's height (Suhina's `FIELD` = 16 pt), and the pan bar's thickness.
+const FIELD_H: f32 = 16.0;
+const PAN_BAR_H: f32 = 2.0;
+
+/// Suhina's fader curve (`suhina_engine::model::automation::volume_position`): where a volume of `db`
+/// decibels sits on the fader, 0 to 1. Silence and anything below the fader's lowest level is 0; above
+/// +6 dB is 1. The knee is at 0.4 (fader position) / −18 dB: linear above it, a quadratic bend below.
+pub fn volume_position(db: f64) -> f32 {
+    const KNEE: f64 = 0.4;
+    const SLOPE: f64 = 40.0;
+    const BEND: f64 = 207.0;
+    if db.is_nan() || db == f64::NEG_INFINITY {
+        return 0.0;
+    }
+    let knee_db = SLOPE * (KNEE - 0.85);
+    if db >= knee_db {
+        return (db / SLOPE + 0.85).min(1.0) as f32;
+    }
+    let root = SLOPE * SLOPE + 4.0 * BEND * (knee_db - db);
+    let u = (root.sqrt() - SLOPE) / (2.0 * BEND);
+    (KNEE - u).max(0.0) as f32
+}
+
+/// A horizontal field: the drag track's x-range, [`FIELD_H`] tall at most, centred in the body.
+fn field_rect(body: Rect, t: f32, u: f32) -> Rect {
+    let track = track(body, true, t, u);
+    let h = body.height().min(FIELD_H);
+    Rect::from_center_size(
+        pos2(track.center().x, body.center().y),
+        vec2(track.width(), h),
+    )
+}
+
+/// The value's inset from a level capsule's ends: a narrow field gives up its inset before its value is cut.
+fn value_inset(width: f32) -> f32 {
+    ((width - 32.0) / 2.0).clamp(2.0, 8.0)
+}
+
+/// The text's colour on the light fill, and on the dark track: the value crosses the fill's edge, and each
+/// part keeps the ink that reads on what is under it.
+fn split_ink(fill_end: f32, rect: Rect, dark: Color32, light: Color32) -> [(Rect, Color32); 2] {
+    let (left, right) = (
+        Rect::from_min_max(rect.min, pos2(fill_end, rect.bottom())),
+        Rect::from_min_max(pos2(fill_end, rect.top()), rect.max),
+    );
+    [(left, dark), (right, light)]
+}
 
 /// The track: 3 t thick, centred across the body, inset 0.5 U from both ends of the body along it.
 pub(super) fn track(body: Rect, horizontal: bool, t: f32, u: f32) -> Rect {
@@ -106,27 +158,136 @@ fn slider(
     let painter = ui.painter();
     c.strip_texts(painter, m, v, display);
 
-    let (body_ink, ink) = match c.flat {
-        Some(flat) => (flat, flat),
-        None if c.disabled => (
-            colors.control_fill.to_color32(),
-            colors.menu_fill.to_color32(),
-        ),
-        None => (colors.control_fill.to_color32(), c.channel),
+    if horizontal && c.flat.is_none() {
+        level_or_pan_face(painter, m, colors, c, body, v, &display, &response, ui);
+    } else {
+        let (body_ink, ink) = match c.flat {
+            Some(flat) => (flat, flat),
+            None if c.disabled => (
+                colors.control_fill.to_color32(),
+                colors.menu_fill.to_color32(),
+            ),
+            None => (colors.control_fill.to_color32(), c.channel),
+        };
+        if primary_down_on(ui, &response) || hovered(ui, &response) {
+            painter.rect_filled(
+                track.expand(HALO_PX / m.ppp()),
+                0.0,
+                c.channel.gamma_multiply(HALO),
+            );
+        }
+        painter.rect_filled(track, 0.0, body_ink);
+        painter.rect_filled(fill(track, horizontal, v, c.bipolar), 0.0, ink);
+        let (center, r) = thumb(track, horizontal, v, c.bipolar, t);
+        painter.circle_filled(center, r, body_ink);
+        painter.circle_filled(center, r - 2.0 * t, ink);
+    }
+    response
+}
+
+/// A horizontal slider's Suhina face: a volume is a capsule filled from the left with its value on it
+/// (Suhina's `level_bar`), a pan a flat field with centre ticks and a thin bar along its bottom (Suhina's
+/// `pan_field`). The value's text comes from the control's display law.
+#[allow(clippy::too_many_arguments)]
+fn level_or_pan_face(
+    painter: &Painter,
+    m: &crate::metrics::Metrics,
+    colors: &crate::theme::ThemeColors,
+    c: &Control,
+    body: Rect,
+    v: f32,
+    display: &dyn Fn(f32) -> String,
+    response: &Response,
+    ui: &Ui,
+) {
+    let t = m.t();
+    let field = field_rect(body, t, m.u(1.0));
+    let track_ink = colors.control_fill.to_color32();
+    let fill_ink = if c.disabled {
+        colors.menu_fill.to_color32()
+    } else {
+        colors.text.to_color32()
     };
-    if primary_down_on(ui, &response) || hovered(ui, &response) {
+    let font = m.font_id(FontSize::Pt8);
+    if primary_down_on(ui, response) || hovered(ui, response) {
         painter.rect_filled(
-            track.expand(HALO_PX / m.ppp()),
-            0.0,
+            field.expand(HALO_PX / m.ppp()),
+            if c.bipolar { 0.0 } else { field.height() / 2.0 },
             c.channel.gamma_multiply(HALO),
         );
     }
-    painter.rect_filled(track, 0.0, body_ink);
-    painter.rect_filled(fill(track, horizontal, v, c.bipolar), 0.0, ink);
-    let (center, r) = thumb(track, horizontal, v, c.bipolar, t);
-    painter.circle_filled(center, r, body_ink);
-    painter.circle_filled(center, r - 2.0 * t, ink);
-    response
+    if c.bipolar {
+        // Pan: a flat field, centre ticks 2 pt tall at its top and bottom, a thin bar along its bottom from
+        // the centre to the value, the value centred on it.
+        painter.rect_filled(field, 0.0, track_ink);
+        let cx = field.center().x.round() - 0.5;
+        let tick = Rect::from_x_y_ranges(cx - t / 2.0..=cx + t / 2.0, field.top()..=field.top() + 2.0);
+        painter.rect_filled(tick, 0.0, fill_ink);
+        let tick = Rect::from_x_y_ranges(
+            cx - t / 2.0..=cx + t / 2.0,
+            field.bottom() - 2.0..=field.bottom(),
+        );
+        painter.rect_filled(tick, 0.0, fill_ink);
+        let to = field.center().x + field.width() / 2.0 * (v - 0.5) * 2.0;
+        let bar = Rect::from_min_max(
+            pos2(cx.min(to), field.bottom() - PAN_BAR_H),
+            pos2(cx.max(to), field.bottom()),
+        );
+        painter.rect_filled(bar, 0.0, fill_ink);
+        painter.text(
+            field.center(),
+            Align2::CENTER_CENTER,
+            display(v),
+            font,
+            colors.text.to_color32(),
+        );
+        return;
+    }
+    // Volume: a capsule as tall as the field, filled from the left to the value's place on the fader curve,
+    // the value right-aligned on it, dark where it sits on the fill and light where it does not.
+    let frac = c.fill_map.map_or(v, |f| f(v)).clamp(0.0, 1.0);
+    let radius = field.height() / 2.0;
+    painter.rect_filled(field, radius, track_ink);
+    let fill_end = field.left() + field.width() * frac;
+    if frac > 0.0 {
+        let clipped = painter.with_clip_rect(field);
+        clipped.rect_filled(
+            Rect::from_x_y_ranges(field.left()..=fill_end, field.y_range()),
+            0.0,
+            fill_ink,
+        );
+    }
+    let inset = value_inset(field.width());
+    let text_rect = field.shrink2(vec2(inset, 0.0));
+    if c.disabled {
+        painter.text(
+            text_rect.right_center(),
+            Align2::RIGHT_CENTER,
+            display(v),
+            font,
+            colors.text.to_color32(),
+        );
+        return;
+    }
+    for (clip, ink) in split_ink(
+        fill_end,
+        text_rect,
+        colors.background.to_color32(),
+        colors.text.to_color32(),
+    ) {
+        if clip.width() <= 0.0 {
+            continue;
+        }
+        painter
+            .with_clip_rect(clip)
+            .text(
+                text_rect.right_center(),
+                Align2::RIGHT_CENTER,
+                display(v),
+                font.clone(),
+                ink,
+            );
+    }
 }
 
 #[cfg(test)]
@@ -153,6 +314,32 @@ mod tests {
         // Turned on its side.
         let body = rect(0.0, 0.0, 126.0 + 85.0, 100.0);
         assert_eq!(track(body, true, 6.0, 85.0), rect(42.5, 41.0, 168.5, 59.0));
+    }
+
+    #[test]
+    fn volume_position_is_suhinas_fader_curve() {
+        // Silence and below the lowest level are 0; +6 dB is 1; 0 dB sits at 0.85.
+        assert_eq!(volume_position(f64::NEG_INFINITY), 0.0);
+        assert_eq!(volume_position(-70.0), 0.0);
+        assert!(near(volume_position(6.0), 1.0));
+        assert!(near(volume_position(0.0), 0.85));
+        // The knee is at −18 dB (0.4): just above it the line, just below it the bend.
+        assert!(near(volume_position(-18.0), 0.4));
+        assert!(near(volume_position(-17.0), 0.425));
+        assert!(volume_position(-19.0) < 0.4 && volume_position(-19.0) > 0.35);
+    }
+
+    #[test]
+    fn a_horizontal_field_is_16_pt_tall_and_inset_half_a_u() {
+        // The body is the level leaf: 6 U wide, a row tall.
+        let body = rect(0.0, 0.0, 6.0 * 32.0, 64.0);
+        assert_eq!(
+            field_rect(body, 2.0, 32.0),
+            rect(16.0, 24.0, 176.0, 40.0)
+        );
+        // A short body keeps its own height.
+        let body = rect(0.0, 0.0, 100.0, 10.0);
+        assert_eq!(field_rect(body, 2.0, 32.0), rect(16.0, 0.0, 84.0, 10.0));
     }
 
     #[test]

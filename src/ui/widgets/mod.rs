@@ -75,7 +75,7 @@ pub use knob::{knob, strip_knob};
 pub use list::{Bar, ItemList, item_list, item_list_index};
 pub use menu_button::menu_button;
 pub use plain::{display_area, separator, text_label};
-pub use slider::{h_slider, v_slider};
+pub use slider::{h_slider, v_slider, volume_position};
 pub use spinner::{spinner, spinner_button, spinner_grid, spinner_index};
 pub use text_toggle::{disc_toggle, text_button, text_toggle};
 pub use toggle::{Pill, pill_toggle, toggle};
@@ -114,6 +114,10 @@ pub struct Control<'a> {
     /// The item a value reads where that is not [`menu_index`] (a `ParamKind::MenuBy` law): drags snap to it, so a
     /// tie lands on the item the text shows.
     pub item: Option<fn(f32) -> usize>,
+    /// Horizontal sliders: where the fill ends for value `v`, as a fraction of the field; `None` is `v` itself
+    /// (and the middle for a bipolar control). A level's fader curve, say, so the fill sits where the value
+    /// reads rather than where the parameter sits.
+    pub fill_map: Option<fn(f32) -> f32>,
     /// Sliders: the value readout strip at the bottom. Toggles: the `On` / `Off` strip. Knobs always show the value
     /// inside the ring; leave it off for them.
     pub value_text: bool,
@@ -171,6 +175,7 @@ impl<'a> Control<'a> {
             bipolar: default == 0.5,
             steps: None,
             item: None,
+            fill_map: None,
             value_text: false,
             disabled: false,
             flat: None,

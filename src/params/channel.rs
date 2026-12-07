@@ -12,8 +12,13 @@ const LEVEL: Display = Display::Special {
     text: "-inf.",
 };
 
+/// The channel Level law in decibels: dB = 66·v^0.6 − 60; `-inf.` at v = 0 is the display's job.
+pub(crate) fn channel_level_db(v: f32) -> f32 {
+    66.0f32.mul_add(v.powf(0.6), -60.0)
+}
+
 fn level_db(v: f32) -> String {
-    let db = 66.0f32.mul_add(v.powf(0.6), -60.0);
+    let db = channel_level_db(v);
     Fmt::new(1, " dB").sign(Sign::Positive).apply(db.into())
 }
 
