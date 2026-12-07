@@ -36,7 +36,7 @@
 //! too (they are neither controls nor labels); the expanded meters are drawn under the level slider, the left peak on
 //! the lower bar.
 
-use eframe::egui::{Align2, Color32, Id, Rect, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{Align2, Color32, Id, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, pos2, vec2};
 use honeydew_audio::device::ModuleMeter;
 
 use crate::icons::{draw_icon, icon_edge};
@@ -48,7 +48,7 @@ use crate::theme::{Rgba, channel_color};
 use crate::ui::UiCtx;
 use crate::ui::clips::{ink_on, mix};
 use crate::ui::ctrl_menu::Touch;
-use crate::ui::layout::{Node, NodeId, Size, layout};
+use crate::ui::layout::{Kind, Node, NodeId, Size, layout};
 use crate::ui::main_screen::{TrackRow, armed_dot};
 use crate::ui::mixer;
 use crate::ui::widgets::{self, Button, Control, ParamMenu, toggle_on};
@@ -58,20 +58,28 @@ pub const LEVEL: NodeId = 0;
 pub const PAN: NodeId = 1;
 pub const MUTE: NodeId = 2;
 pub const SOLO: NodeId = 3;
-/// The header: the icon cell and the header's touch area.
+/// The header: the name area and the header's touch area.
 pub const HEADER: NodeId = 4;
 /// A sub-track row's automation slider.
 pub const SLIDER: NodeId = 5;
 /// The master row's `Unsolo All`.
 pub const UNSOLO: NodeId = 6;
+/// The record-arm toggle (a ring with a dot, Suhina's `arm` button).
+pub const ARM: NodeId = 7;
+/// The automation-lanes toggle (an envelope glyph, Suhina's `automation` button).
+pub const AUTO: NodeId = 8;
+/// The MIDI monitor toggle (its mode's name, Suhina's `monitor` button).
+pub const MONITOR: NodeId = 9;
+/// A send field to a return, in the channel's sends order.
+pub const SEND0: NodeId = 10;
+/// A second send field.
+pub const SEND1: NodeId = 11;
+/// The fold triangle (Suhina's `fold` slot, 20 pt).
+pub const FOLD: NodeId = 12;
 
 // Sizes in U.
 /// The icon cell's width, which is also the collapsed column's.
 pub const CELL_W: f32 = 1.5;
-const MUTE_W: f32 = 1.5;
-const SOLO_W: f32 = 1.5;
-const PAN_W: f32 = 2.75;
-const LEVEL_W: f32 = 6.0;
 const SUB_SLIDER_W: f32 = 8.75;
 /// `Unsolo All`'s height at most.
 const UNSOLO_H: f32 = 1.25;
@@ -81,21 +89,68 @@ const END_MARGIN: f32 = 0.25;
 const LABEL_INSET: f32 = 0.5;
 /// The current sub-track's triangle: its height's half and its depth.
 const CURRENT_TRIANGLE: f32 = 0.4;
-/// The expanded meters: their inset from the slider's ends, their bottom's from its bottom, their height's share.
-const METER_INSET: f32 = 0.5;
-const METER_BOTTOM: f32 = 0.25;
-const METER_SHARE: f32 = 1.0 / 8.0;
 /// Suhina's header: the track colour's strength over the header background (`header_color_strength` = 82),
 /// the colour band's width (`COLOR_BAND` = 6 pt), the selected header's background
 /// (`--track-headerSelectedBackground`) and a muted header's grey (`--track-headerMutedBackground`).
 const HEADER_TINT: f32 = 0.82;
 const COLOR_BAND: f32 = 6.0;
 const MUTED_HEADER_GREY: Rgba = Rgba::hex(0xA9A6A0);
-/// Suhina's header buttons: the track-on toggle's width (`ON_TOGGLE` = 30), the solo button's (`SOLO` = 26),
-/// their height (the header row, `HEADER_ROW` = 16).
+/// Suhina's header geometry (`header_layout.rs`, `arrangement_view.rs`, all points): the header row and the
+/// field heights, the pan field's width, a send field's width and gap, the track-on toggle's width, the
+/// solo/cue/arm buttons' (the narrow width in brackets), the fold slot, the header's vertical padding, the
+/// heights where a header shows its mixer controls / routing / MIDI input, the least volume and name widths,
+/// the meter's width and the lying meter's (returns and the master), and the gap the sheet puts before a
+/// button (3 pt before the track-on toggle, 2 pt before the others).
+const HEADER_ROW: f32 = 16.0;
+const FIELD_H: f32 = 16.0;
+const PAN_FIELD_W: f32 = 40.0;
+const SEND_W: f32 = 64.0;
+const SEND_GAP: f32 = 3.0;
 const TRACK_ON_W: f32 = 30.0;
-const SOLO_BTN_W: f32 = 26.0;
-const HEADER_BUTTON_H: f32 = 16.0;
+const TRACK_ON_W_NARROW: f32 = 24.0;
+const BTN_W: f32 = 26.0;
+const BTN_W_NARROW: f32 = 18.0;
+const FOLD_W: f32 = 20.0;
+const HEADER_PAD_Y: f32 = 4.0;
+const SHOWS_MIXER: f32 = 40.0;
+const LEAST_VOLUME: f32 = 72.0;
+const LEAST_NAME: f32 = 48.0;
+const METER_W: f32 = 10.0;
+
+const GAP_BTN: f32 = 2.0;
+const GAP_TRACK_ON: f32 = 3.0;
+/// A header button's height: the header row (16 pt, 20 pt when the header is spacious).
+
+/// A send field shows the return's letter and its level in dB: the level range it spans, -70…0 dB
+/// (`SEND_RANGE`).
+const SEND_DB_LOW: f64 = -70.0;
+
+/// What a header's layout depends on besides its size (Suhina's `Header` in `header_layout.rs`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeaderFlags {
+    /// The track can be armed for recording: it plays notes, or records audio.
+    pub armable: bool,
+    /// It plays notes: it has a MIDI monitor button where there is room.
+    pub notes: bool,
+    /// It has automation lanes: the automation button shows and hides them.
+    pub lanes: bool,
+    /// Sends to returns the header shows, at most two.
+    pub sends: usize,
+    /// A collapsed track: its row is thin and takes the one-line shape whatever its height.
+    pub collapsed: bool,
+}
+
+/// The header flags for `row`'s channel, from the song.
+pub fn header_flags(song: &Song, row: &TrackRow) -> HeaderFlags {
+    let ch = &song.channels[row.channel];
+    HeaderFlags {
+        armable: ch.kind.plays_notes() || ch.kind == ChannelKind::AudioRecord,
+        notes: ch.kind.plays_notes(),
+        lanes: ch.lanes.len() > 1,
+        sends: return_sends(song, row.channel).len().min(2),
+        collapsed: row.collapsed,
+    }
+}
 
 /// What a header row is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,37 +174,201 @@ impl RowKind {
 }
 
 /// The parts of a header row in `row` (points; its width the column's, its height the row's less the 1 px gap):
-/// [`HEADER`] alone unless `expanded` (c = 1), then the expanded stack. Solved in device pixels by the stack rules and
-/// returned in points.
-pub fn parts(kind: RowKind, row: Rect, expanded: bool, m: &Metrics) -> Vec<(NodeId, Rect)> {
-    let fixed = |id, w| Node::leaf(id).w(Size::U(w)).visible(expanded);
-    let tree = match kind {
-        RowKind::Sub => Node::hstack([
-            Node::leaf(HEADER),
-            fixed(SLIDER, SUB_SLIDER_W).mr(END_MARGIN),
-        ]),
-        _ => {
-            let strip = |id, w| fixed(id, w).visible(expanded && kind == RowKind::Primary);
-            Node::hstack([
-                Node::leaf(HEADER),
-                strip(MUTE, MUTE_W),
-                strip(SOLO, SOLO_W),
-                fixed(UNSOLO, MUTE_W + SOLO_W).visible(expanded && kind == RowKind::Master),
-                fixed(PAN, PAN_W),
-                fixed(LEVEL, LEVEL_W).mr(END_MARGIN),
-            ])
-        }
-    };
+/// [`HEADER`] alone unless `expanded` (c = 1), then Suhina's header shapes (`header_layout.rs`): a collapsed
+/// row and any row under 40 pt is `Short`, one line of fold, automation, track-on, solo, arm, monitor, name
+/// and a compact volume; a tall row is `Side` with the name first, the fold, automation, name and sends on
+/// the first line and the buttons, volume and pan on the second; a tall narrow one is `Narrow`, the name on
+/// the first line and the buttons and the volume on the second. The colour band takes the row's left 6 pt and
+/// the meter its right 10 pt, both outside the laid-out content. Solved in device pixels by the stack rules
+/// and returned in points.
+pub fn parts(
+    kind: RowKind,
+    row: Rect,
+    expanded: bool,
+    flags: HeaderFlags,
+    m: &Metrics,
+) -> Vec<(NodeId, Rect)> {
     let ppp = m.ppp();
-    (layout(&tree, row * ppp, m.u_px()).into_iter())
+    if !expanded {
+        let tree = Node::leaf(HEADER);
+        return (layout(&tree, row * ppp, m.u_px()).into_iter())
+            .map(|(id, r)| (id, r / ppp))
+            .collect();
+    }
+    if kind == RowKind::Sub {
+        let tree = Node::hstack([
+            Node::leaf(HEADER),
+            Node::leaf(SLIDER).w(Size::U(SUB_SLIDER_W)).mr(END_MARGIN),
+        ]);
+        return (layout(&tree, row * ppp, m.u_px()).into_iter())
+            .map(|(id, r)| (id, r / ppp))
+            .collect();
+    }
+    // Suhina's sizes, in points, for this row's height.
+    let height = row.height();
+    let (header_row, field, pad_y, gap) = header_geom(height);
+    let tall = height >= SHOWS_MIXER && !flags.collapsed;
+    // Points per U, for the point-sized leaves.
+    let u_pt = m.u(1.0);
+    let u = |pt: f32| Size::U(pt / u_pt);
+    // The laid-out content: past the colour band and its pad, short of the meter and its pads.
+    let content = Rect::from_x_y_ranges(
+        row.left() + COLOR_BAND + 6.0..=row.right() - 6.0 - METER_W - 6.0,
+        row.y_range(),
+    );
+    let pad_x = 6.0;
+    let narrow = tall && content.width() < 222.0;
+    let on = if narrow { TRACK_ON_W_NARROW } else { TRACK_ON_W };
+    let btn = if narrow { BTN_W_NARROW } else { BTN_W };
+    let monitor_w = if tall { 32.0 } else { 24.0 };
+    let name_first = tall
+        && !narrow
+        && content.width() - FOLD_W - GAP_BTN - on - 3.0 * (btn + GAP_BTN) - pad_x - PAN_FIELD_W - 4.0
+            >= LEAST_VOLUME;
+    let master = kind == RowKind::Master;
+    // The buttons' total width, with the sheet's gaps: 3 pt before the track-on toggle, 2 pt before
+    // the others.
+    let buttons_w = if master {
+        GAP_TRACK_ON + on + GAP_BTN + btn
+    } else {
+        GAP_TRACK_ON
+            + on
+            + GAP_BTN
+            + btn
+            + if flags.armable { GAP_BTN + btn } else { 0.0 }
+            + if flags.notes { GAP_BTN + monitor_w } else { 0.0 }
+    };
+    // The buttons, in order.
+    let buttons = || {
+        let mut items = Vec::new();
+        if master {
+            items.push(
+                Node::leaf(UNSOLO)
+                    .w(u(on + GAP_BTN + btn))
+                    .h(u(header_row))
+                    .ml(u(GAP_TRACK_ON)),
+            );
+        } else {
+            items.push(Node::leaf(MUTE).w(u(on)).h(u(header_row)).ml(u(GAP_TRACK_ON)));
+            items.push(Node::leaf(SOLO).w(u(btn)).h(u(header_row)).ml(u(GAP_BTN)));
+            if flags.armable {
+                items.push(Node::leaf(ARM).w(u(btn)).h(u(header_row)).ml(u(GAP_BTN)));
+            }
+            if flags.notes {
+                items.push(Node::leaf(MONITOR).w(u(monitor_w)).h(u(header_row)).ml(u(GAP_BTN)));
+            }
+        }
+        items
+    };
+    let fold_leaf = Node::leaf(FOLD).w(u(FOLD_W)).h(u(header_row));
+    let auto_leaf = Node::leaf(AUTO).w(u(btn)).h(u(header_row)).ml(u(GAP_BTN));
+    let name_leaf = Node::leaf(HEADER).h(u(header_row)).ml(u(pad_x));
+    let sends: Vec<Node> = (0..flags.sends.min(2))
+        .map(|i| {
+            let id = if i == 0 { SEND0 } else { SEND1 };
+            let ml = if i == 0 { pad_x } else { SEND_GAP };
+            Node::leaf(id).w(u(SEND_W)).h(u(field)).ml(u(ml))
+        })
+        .collect();
+    let volume_leaf = Node::leaf(LEVEL).h(u(header_row)).ml(u(pad_x));
+    let pan_leaf = Node::leaf(PAN).w(u(PAN_FIELD_W)).h(u(header_row)).ml(u(4.0));
+    let tree = if !tall {
+        // Short: one line, the buttons, the name and a compact volume where the name leaves room for one.
+        let mut line = vec![fold_leaf];
+        if flags.lanes {
+            line.push(auto_leaf);
+        }
+        line.extend(buttons());
+        line.push(name_leaf);
+        // The compact volume: 45 % of what the name leaves, clamped to 48–80 pt, only where the name
+        // leaves 28 pt plus the pad plus 48 pt for it.
+        let fixed = FOLD_W
+            + if flags.lanes { GAP_BTN + btn } else { 0.0 }
+            + buttons_w;
+        let short_name = content.width() - fixed - pad_x;
+        if short_name >= 28.0 + pad_x + 48.0 {
+            let w = (short_name * 0.45).clamp(48.0, 80.0);
+            line.push(Node::leaf(LEVEL).w(u(w)).h(u(header_row)).ml(u(pad_x)));
+        }
+        Node::hstack(line)
+    } else if narrow {
+        // Narrow: the name on the first line, the buttons and the volume on the second.
+        let mut line1 = vec![fold_leaf, name_leaf];
+        if flags.lanes {
+            line1.push(auto_leaf);
+        }
+        let mut line2 = buttons();
+        line2.push(volume_leaf);
+        Node::vstack([
+            Node::hstack(line1).h(u(header_row)),
+            Node::hstack(line2).h(u(header_row)),
+        ])
+    } else if name_first {
+        // Side, name first: the fold, automation, name and sends on the first line; the buttons,
+        // volume and pan on the second, the buttons starting under the automation button.
+        let mut line1 = vec![fold_leaf];
+        if flags.lanes {
+            line1.push(auto_leaf);
+        }
+        line1.push(name_leaf);
+        line1.extend(sends);
+        let mut line2 = buttons();
+        if let Some(first) = line2.first_mut() {
+            first.record.margins.l += (FOLD_W + GAP_BTN) / u_pt;
+        }
+        line2.push(volume_leaf);
+        line2.push(pan_leaf);
+        Node::vstack([
+            Node::hstack(line1).h(u(header_row)),
+            Node::hstack(line2).h(u(header_row)),
+        ])
+    } else {
+        // Side, buttons first: the buttons, volume and pan on the first line; the automation, name
+        // and sends on the second.
+        let mut line1 = vec![fold_leaf];
+        line1.extend(buttons());
+        line1.push(volume_leaf);
+        line1.push(pan_leaf);
+        let mut line2 = Vec::new();
+        if flags.lanes {
+            line2.push(auto_leaf);
+        }
+        line2.push(name_leaf);
+        line2.extend(sends);
+        Node::vstack([
+            Node::hstack(line1).h(u(header_row)),
+            Node::hstack(line2).h(u(header_row)),
+        ])
+    };
+    let mut tree = tree;
+    if let Kind::VStack(children) = &mut tree.kind {
+        // Two lines: the pad above the first and below the second, the gap between them, centred.
+        let total = pad_y + header_row + gap + header_row + pad_y;
+        let slack = (height - total).max(0.0) / 2.0;
+        if let Some(first) = children.first_mut() {
+            first.record.margins.t = (pad_y + slack) / u_pt;
+            first.record.margins.b = gap / u_pt;
+        }
+        if let Some(last) = children.last_mut() {
+            last.record.margins.b = (pad_y + slack) / u_pt;
+        }
+    }
+    (layout(&tree, content * ppp, m.u_px()).into_iter())
         .map(|(id, r)| (id, r / ppp))
         .collect()
 }
 
-/// The header's touch area in `row` ([`parts`]): the whole row while collapsed or animating; at c = 1 the header's own
-/// part (1.5 U on a primary row and the master's, 4.5 U on a sub-track's).
-pub fn header_rect(kind: RowKind, row: Rect, expanded: bool, m: &Metrics) -> Rect {
-    (parts(kind, row, expanded, m).into_iter())
+
+/// The header's touch area in `row` ([`parts`]): the whole row while collapsed or animating; at c = 1 the name
+/// area (4.5 U on a sub-track's).
+pub fn header_rect(
+    kind: RowKind,
+    row: Rect,
+    expanded: bool,
+    flags: HeaderFlags,
+    m: &Metrics,
+) -> Rect {
+    (parts(kind, row, expanded, flags, m).into_iter())
         .find(|p| p.0 == HEADER)
         .map_or(row, |p| p.1)
 }
@@ -163,6 +382,93 @@ pub fn meter(p: f32) -> f32 {
         .max(0.0)
         .powf(1.6667)
         .min(1.0)
+}
+
+/// A header's row geometry for its height (`header_layout.rs`): the header row, the field, the vertical
+/// pad and the gap between its two lines. Spacious at 60 pt, tiny under 20 pt.
+fn header_geom(height: f32) -> (f32, f32, f32, f32) {
+    let spacious = height >= 60.0;
+    let tiny = height < 20.0;
+    let header_row = if tiny {
+        (height - 2.0).max(1.0)
+    } else if spacious {
+        20.0
+    } else {
+        HEADER_ROW
+    };
+    let field = if spacious { 20.0 } else { FIELD_H };
+    let (pad_y, gap) = if tiny {
+        (1.0, 4.0)
+    } else if height < 48.0 {
+        (2.0, 4.0)
+    } else if spacious {
+        (6.0, 10.0)
+    } else {
+        (HEADER_PAD_Y, 6.0)
+    };
+    (header_row, field, pad_y, gap)
+}
+
+/// The fold triangle in its slot: 7 pt wide, 4 pt tall, into the header while collapsed, down while open.
+fn fold_triangle(rect: Rect, collapsed: bool) -> Vec<Pos2> {
+    let center = rect.center();
+    let (wide, tall) = (7.0, 4.0);
+    if collapsed {
+        vec![
+            pos2(center.x - tall / 2.0, center.y - wide / 2.0),
+            pos2(center.x - tall / 2.0, center.y + wide / 2.0),
+            pos2(center.x + tall / 2.0, center.y),
+        ]
+    } else {
+        vec![
+            pos2(center.x - wide / 2.0, center.y - tall / 2.0),
+            pos2(center.x + wide / 2.0, center.y - tall / 2.0),
+            pos2(center.x, center.y + tall / 2.0),
+        ]
+    }
+}
+
+/// The vertical meter at a header's right edge: two 4 pt bars with a 2 pt gap, green below -3 dB and gold
+/// above it, filled from the bottom by the meter value. -3 dB lands at 0.783 of `meter()`'s range.
+fn header_meter(painter: &eframe::egui::Painter, rect: Rect, peaks: [f32; 2], c: &crate::theme::ThemeColors) {
+    const HOT: f32 = 0.783;
+    for (i, p) in peaks.into_iter().enumerate() {
+        let fill = meter(p);
+        if fill <= 0.0 {
+            continue;
+        }
+        let x = rect.left() + i as f32 * 6.0;
+        let green = fill.min(HOT) * rect.height();
+        let gold = (fill - HOT).max(0.0) * rect.height();
+        painter.rect_filled(
+            Rect::from_min_size(pos2(x, rect.bottom() - green), vec2(4.0, green)),
+            0.0,
+            c.meter_normal.to_color32(),
+        );
+        if gold > 0.0 {
+            painter.rect_filled(
+                Rect::from_min_size(pos2(x, rect.bottom() - green - gold), vec2(4.0, gold)),
+                0.0,
+                c.meter_hot.to_color32(),
+            );
+        }
+    }
+}
+
+/// A channel's sends to returns: (the send's index in `file.sends`, the target channel's index).
+pub fn return_sends(song: &Song, channel: usize) -> Vec<(usize, usize)> {
+    let Some(ch) = song.channels.get(channel) else {
+        return Vec::new();
+    };
+    ch.file
+        .sends
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let target = song.channels.iter().position(|c| c.id == s.target_channel_id)?;
+            (song.channels[target].kind == ChannelKind::EffectTrack).then_some((i, target))
+        })
+        .collect()
 }
 
 /// The column's state for one frame.
@@ -191,6 +497,12 @@ pub struct Output {
     pub changes: Vec<(usize, AutomationTarget, f32)>,
     /// A bound control's press or parameter-menu pick, for the app's recent control.
     pub touch: Option<(usize, Touch)>,
+    /// A track-menu op the header's fold or automation button asked for: (channel, lane, op). The app carries
+    /// it out (`TrackOp::ToggleCollapsed`, `TrackOp::ToggleZip`).
+    pub track_op: Option<(usize, usize, crate::ui::track_menu::TrackOp)>,
+    /// A file flag the header toggled itself (record arm, input monitoring): the song changed, with no undo
+    /// step and no engine rebuild, like a channel param edit.
+    pub song_changed: bool,
 }
 
 /// Draws the header rows `rows` (each with its top edge; `row_h` points each, the last pixel the gap) of `col`,
@@ -241,6 +553,9 @@ pub fn show(
             ink,
         );
         let peaks = meter_peaks(col.meters, row.channel);
+        let name_ink = ink_on(fill, cx.theme).to_color32();
+        let ch = &song.channels[row.channel];
+        let flags = header_flags(song, &row);
         if kind == RowKind::Sub {
             if (row.channel, row.lane) == col.current {
                 let (x, y, d) = (rect.left(), rect.center().y, m.u(CURRENT_TRIANGLE));
@@ -248,7 +563,7 @@ pub fn show(
                 let menu_fill = c.menu_fill.to_color32();
                 painter.add(Shape::convex_polygon(points, menu_fill, Stroke::NONE));
             }
-        } else {
+        } else if !col.expanded {
             let cell = rect.with_max_x(rect.left() + m.u(CELL_W));
             let icon_ink = if is_current {
                 let grown = vec2(cell.width(), cell.height() * col.press);
@@ -267,15 +582,28 @@ pub fn show(
                 painter.circle_stroke(center, radius, Stroke::new(1.2, red));
                 painter.circle_filled(center, radius, red);
             }
-            let ch = &song.channels[row.channel];
             if ch.lanes.len() > 1 && ch.zipped {
                 painter.add(subtracks_triangle(cell, icon_ink, m));
             }
-            if !col.expanded {
-                for bar in collapsed_meters(cell, peaks, m) {
-                    painter.rect_filled(bar, 0.0, icon_ink);
-                }
+            for bar in collapsed_meters(cell, peaks, m) {
+                painter.rect_filled(bar, 0.0, icon_ink);
             }
+        } else {
+            // The meter at the header's right edge: two 4 pt bars with a 2 pt gap, green below -3 dB and
+            // gold above it.
+            let (header_row, field, pad_y, gap) = header_geom(rect.height());
+            let meter_h = if rect.height() >= SHOWS_MIXER {
+                header_row + gap + field
+            } else {
+                header_row
+            }
+            .min(rect.height() - 2.0 * pad_y)
+            .max(0.0);
+            let meter_rect = Rect::from_center_size(
+                pos2(rect.right() - 6.0 - METER_W / 2.0, rect.center().y),
+                vec2(METER_W, meter_h),
+            );
+            header_meter(&painter, meter_rect, peaks, c);
         }
         if !col.expanded {
             continue;
@@ -285,13 +613,12 @@ pub fn show(
             RowKind::Sub => ch.lanes[row.lane].label.as_str(),
             _ => display_name(&ch.name, ch.kind),
         };
-        let mut label = rect.shrink2(vec2(m.u(LABEL_INSET), m.t()));
-        let font = m.font_id(FontSize::Pt8);
-        let placed = parts(kind, rect, true, m);
+        let placed = parts(kind, rect, true, flags, m);
         if row.collapsed {
             let mini: Vec<_> = (placed.iter().copied())
                 .filter(|p| p.0 == MUTE || p.0 == SOLO)
                 .collect();
+            let mut label = rect.shrink2(vec2(m.u(LABEL_INSET), m.t()));
             if let Some(&(_, solo)) = mini.last() {
                 label.min.x = solo.right() + m.u(LABEL_INSET);
             }
@@ -300,27 +627,59 @@ pub fn show(
                 label,
                 Align2::RIGHT_CENTER,
                 name,
-                font,
-                ink_on(fill, cx.theme).to_color32(),
+                m.font_id(FontSize::Pt8),
+                name_ink,
                 5,
             );
-            strip(&mut ui, cx, song, row, &mini, ink, peaks, &mut out);
+            strip(&mut ui, cx, song, row, &mini, ink, &mut out);
             continue;
         }
-        widgets::truncated(
-            &painter,
-            label,
-            Align2::RIGHT_TOP,
-            name,
-            font,
-            ink_on(fill, cx.theme).to_color32(),
-            5,
-        );
         if kind == RowKind::Sub {
+            // A sub-track row's name, as before: 8 pt, right and top, in the header fill's ink.
+            let label = rect.shrink2(vec2(m.u(LABEL_INSET), m.t()));
+            widgets::truncated(
+                &painter,
+                label,
+                Align2::RIGHT_TOP,
+                name,
+                m.font_id(FontSize::Pt8),
+                name_ink,
+                5,
+            );
             sub_slider(&mut ui, cx, song, row, &placed, ink, &mut out);
-        } else {
-            strip(&mut ui, cx, song, row, &placed, ink, peaks, &mut out);
+            continue;
         }
+        // The fold triangle in its slot: into the header while collapsed, down while open.
+        if let Some(&(_, fold)) = placed.iter().find(|p| p.0 == FOLD) {
+            let points = fold_triangle(fold, row.collapsed);
+            let tri_ink = mix(fill, ink_on(fill, cx.theme), 0.75).to_color32();
+            painter.add(Shape::convex_polygon(points, tri_ink, Stroke::NONE));
+        }
+        // The name: the track-type icon, then the name left-aligned in the ink that reads on the fill.
+        if let Some(&(_, name_rect)) = placed.iter().find(|p| p.0 == HEADER) {
+            let font = if rect.height() >= 60.0 {
+                FontSize::Pt14
+            } else {
+                FontSize::Pt12
+            };
+            let icon_rect = Rect::from_min_size(
+                pos2(name_rect.left(), name_rect.center().y - 8.0),
+                vec2(16.0, 16.0),
+            );
+            let scale = (16.0 / icon_edge(1.0, m)).min(1.0);
+            draw_icon(&painter, icon_rect, row.icon, name_ink, scale, m);
+            let text_rect = name_rect.with_min_x(name_rect.left() + 16.0 + 3.0);
+            widgets::truncated(
+                &painter,
+                text_rect,
+                Align2::LEFT_CENTER,
+                name,
+                m.font_id(font),
+                name_ink,
+                5,
+            );
+        }
+        strip(&mut ui, cx, song, row, &placed, ink, &mut out);
         if let Some(&(_, r)) = placed.iter().find(|p| p.0 == UNSOLO) {
             let r =
                 Rect::from_center_size(r.center(), vec2(r.width(), r.height().min(m.u(UNSOLO_H))));
@@ -348,7 +707,7 @@ pub fn show(
     out
 }
 
-/// The row's name at c = 1: the channel's name, or its kind's default (`MASTER`, `AUX` for a send, else `CHANNEL`).
+
 fn display_name(name: &str, kind: ChannelKind) -> &str {
     match (name, kind) {
         ("", ChannelKind::Master) => "MASTER",
@@ -385,28 +744,6 @@ pub(crate) fn vertical_meters(span: Rect, peaks: [f32; 2], t: f32) -> Vec<Rect> 
         .collect()
 }
 
-/// The expanded meters inside the level slider's `slider` rect: from x + 0.5 U, (w − 1 U)·m wide, h/8 tall each; the
-/// lower bar (the left peak) ends 0.25 U above the slider's bottom, the upper one 1 px above the lower. Empty bars are
-/// left out.
-fn expanded_meters(slider: Rect, peaks: [f32; 2], m: &Metrics) -> Vec<Rect> {
-    let h = slider.height() * METER_SHARE;
-    let left = slider.left() + m.u(METER_INSET);
-    let len = (slider.width() - m.u(2.0 * METER_INSET)).max(0.0);
-    let mut bottom = slider.bottom() - m.u(METER_BOTTOM);
-    let mut bars = Vec::new();
-    for p in peaks {
-        let w = len * meter(p);
-        if w > 0.0 {
-            bars.push(Rect::from_min_max(
-                pos2(left, bottom - h),
-                pos2(left + w, bottom),
-            ));
-        }
-        bottom -= h + 1.0 / m.ppp();
-    }
-    bars
-}
-
 /// The down triangle in `cell` while the channel's sub-tracks are hidden: base from (cx − 2t, bottom − 4t) to
 /// (cx + 2t, bottom − 4t), apex at (cx, bottom − 2t).
 fn subtracks_triangle(cell: Rect, color: Color32, m: &Metrics) -> Shape {
@@ -428,6 +765,13 @@ fn control_id(channel: usize, leaf: NodeId) -> Id {
 /// The mute is Suhina's track-on toggle (the track's number), `Solo` its accent-lit button; both keep their
 /// params and ids, only their faces changed.
 #[allow(clippy::too_many_arguments)]
+/// Mute, `Solo`, pan and level of a primary or master row, bound to its channel's strip params. The mute
+/// is Suhina's track-on toggle (the track's number, lit in `control_selected` while on), `Solo` its
+/// accent-lit button; both keep their params and ids, only their faces changed. The arm, monitor and
+/// automation buttons and the send fields are Suhina's header controls, bound to the channel's file flags
+/// and sends; the fold asks for the track-menu op. The meter no longer lives in the level slider: it is
+/// the header's right-edge bars, drawn in [`show`].
+#[allow(clippy::too_many_arguments)]
 fn strip(
     ui: &mut Ui,
     cx: &UiCtx,
@@ -435,90 +779,335 @@ fn strip(
     row: TrackRow,
     placed: &[(NodeId, Rect)],
     ink: Color32,
-    peaks: [f32; 2],
     out: &mut Output,
 ) {
     let (m, c) = (cx.m, &cx.theme.colors);
     let channel = row.channel;
+    // The sends to returns, with the return's letter for the tile and its file id for the param.
+    let sends: Vec<(usize, i32, char)> = return_sends(song, channel)
+        .into_iter()
+        .map(|(i, target)| {
+            let name = display_name(&song.channels[target].name, song.channels[target].kind);
+            let letter = name.chars().next().unwrap_or('?');
+            (i, song.channels[target].id, letter)
+        })
+        .collect();
     let ch = &mut song.channels[channel];
     let linked = links::links(&ch.file.cc_links);
     let params = &mut ch.params.0;
-    for &(leaf, r) in placed.iter().filter(|p| p.0 <= SOLO) {
+    let file = &mut ch.file;
+    let zipped = ch.zipped;
+    for &(leaf, r) in placed {
         let id = control_id(channel, leaf);
-        let menu = ParamMenu::bound(links::has(&linked, 0, leaf as i32));
-        let control = |default| Control {
-            menu,
-            ..Control::new(id, r, "", ink, default)
-        };
-        // Suhina's header buttons are 30 × 16 (track-on) and 26 × 16 (solo), centred in their leaf.
-        let button_rect = |w: f32| {
-            Rect::from_center_size(r.center(), vec2(w, HEADER_BUTTON_H.min(r.height())))
-        };
-        let changed = match leaf {
+        match leaf {
             MUTE => {
-                // Suhina's track-on toggle: the track's number, light while the track is on, dimmed
-                // while muted. It is the mute, param 2, as before.
+                // Suhina's track-on toggle: the track's number, lit in `control_selected` while the
+                // track is on, dimmed while muted. It is the mute, param 2, as before.
                 let on = params[2] < 0.5;
                 let number = (channel + 1).to_string();
+                let menu = ParamMenu::bound(links::has(&linked, 0, MUTE as i32));
                 let b = Button {
                     font: FontSize::Pt8,
-                    fill_on: c.text.to_color32(),
-                    fill_off: c.module_fill.to_color32(),
+                    fill_on: c.control_selected.to_color32(),
+                    fill_off: c.control_fill.to_color32(),
                     text_on: c.background.to_color32(),
                     text_off: Some(mix(c.text, c.background, 0.5).to_color32()),
                     menu,
-                    ..Button::new(id, button_rect(TRACK_ON_W), &number, false, c)
+                    ..Button::new(id, r, &number, false, c)
                 };
-                let clicked = widgets::button(ui, cx, &b, on).clicked();
-                if clicked {
+                if widgets::button(ui, cx, &b, on).clicked() {
                     params[2] = if on { 1.0 } else { 0.0 };
+                    out.changes.push((
+                        channel,
+                        AutomationTarget {
+                            instance_id: 0,
+                            param: MUTE as i32,
+                        },
+                        params[2],
+                    ));
                 }
-                clicked
+                if let Some(touch) = Touch::new(
+                    AutomationTarget {
+                        instance_id: 0,
+                        param: MUTE as i32,
+                    },
+                    widgets::signal(ui, id),
+                ) {
+                    out.touch = Some((channel, touch));
+                }
             }
             SOLO => {
                 let on = toggle_on(params[3]);
+                let menu = ParamMenu::bound(links::has(&linked, 0, SOLO as i32));
                 let b = Button {
                     font: FontSize::Pt8,
                     fill_on: c.accent.to_color32(),
-                    fill_off: c.module_fill.to_color32(),
+                    fill_off: c.control_fill.to_color32(),
                     text_on: c.text_on_accent.to_color32(),
+                    text_off: Some(c.text_secondary.to_color32()),
                     menu,
-                    ..Button::new(id, button_rect(SOLO_BTN_W), "Solo", false, c)
+                    ..Button::new(id, r, "Solo", false, c)
                 };
-                let clicked = widgets::button(ui, cx, &b, on).clicked();
-                if clicked {
+                if widgets::button(ui, cx, &b, on).clicked() {
                     params[3] = if on { 0.0 } else { 1.0 };
+                    out.changes.push((
+                        channel,
+                        AutomationTarget {
+                            instance_id: 0,
+                            param: SOLO as i32,
+                        },
+                        params[3],
+                    ));
                 }
-                clicked
+                if let Some(touch) = Touch::new(
+                    AutomationTarget {
+                        instance_id: 0,
+                        param: SOLO as i32,
+                    },
+                    widgets::signal(ui, id),
+                ) {
+                    out.touch = Some((channel, touch));
+                }
             }
-            // Honeydew change (#171): their value texts, for the drag bubble.
             PAN => {
+                let menu = ParamMenu::bound(links::has(&linked, 0, PAN as i32));
                 let pan = |v| CHANNEL_PARAMS[1].display_text(v);
-                widgets::h_slider(ui, cx, &control(0.5), &mut params[1], pan).changed()
-            }
-            _ => {
-                for bar in expanded_meters(r, peaks, m) {
-                    ui.painter().rect_filled(bar, 0.0, ink);
+                let control = Control {
+                    menu,
+                    ..Control::new(id, r, "", ink, 0.5)
+                };
+                if widgets::h_slider(ui, cx, &control, &mut params[1], pan).changed() {
+                    out.changes.push((
+                        channel,
+                        AutomationTarget {
+                            instance_id: 0,
+                            param: PAN as i32,
+                        },
+                        params[1],
+                    ));
                 }
+                if let Some(touch) = Touch::new(
+                    AutomationTarget {
+                        instance_id: 0,
+                        param: PAN as i32,
+                    },
+                    widgets::signal(ui, id),
+                ) {
+                    out.touch = Some((channel, touch));
+                }
+            }
+            LEVEL => {
+                // Honeydew change (#171): their value texts, for the drag bubble.
+                let menu = ParamMenu::bound(links::has(&linked, 0, LEVEL as i32));
                 let level = |v| CHANNEL_PARAMS[0].display_text(v);
-                let mut control = control(widgets::UNITY);
+                let mut control = Control {
+                    menu,
+                    ..Control::new(id, r, "", ink, widgets::UNITY)
+                };
                 control.fill_map =
                     Some(|v| widgets::volume_position(f64::from(channel_level_db(v))));
-                widgets::h_slider(ui, cx, &control, &mut params[0], level).changed()
+                if widgets::h_slider(ui, cx, &control, &mut params[0], level).changed() {
+                    out.changes.push((
+                        channel,
+                        AutomationTarget {
+                            instance_id: 0,
+                            param: LEVEL as i32,
+                        },
+                        params[0],
+                    ));
+                }
+                if let Some(touch) = Touch::new(
+                    AutomationTarget {
+                        instance_id: 0,
+                        param: LEVEL as i32,
+                    },
+                    widgets::signal(ui, id),
+                ) {
+                    out.touch = Some((channel, touch));
+                }
             }
-        };
-        let target = AutomationTarget {
-            instance_id: 0,
-            param: leaf as i32,
-        };
-        if changed {
-            out.changes.push((channel, target, params[leaf as usize]));
-        }
-        if let Some(touch) = Touch::new(target, widgets::signal(ui, id)) {
-            out.touch = Some((channel, touch));
+            ARM => {
+                // Suhina's arm button: a ring with a dot, lit in the recording colours while armed.
+                let armed = file.record_armed;
+                let response = ui.interact(r, id, Sense::click());
+                let (fill, ring_ink) = if armed {
+                    (c.recording_background, c.recording)
+                } else if response.hovered() {
+                    (c.menu_fill, c.text_secondary)
+                } else {
+                    (c.control_fill, c.text_secondary)
+                };
+                ui.painter().rect_filled(r, 0.0, fill.to_color32());
+                let radius = (r.width().min(r.height()) * 0.22).clamp(2.5, 4.0);
+                let center = r.center();
+                ui.painter()
+                    .circle_stroke(center, radius, Stroke::new(1.2, ring_ink.to_color32()));
+                if armed {
+                    ui.painter().circle_filled(center, radius, c.recording.to_color32());
+                }
+                if response.clicked() {
+                    file.record_armed = !armed;
+                    out.song_changed = true;
+                }
+            }
+            AUTO => {
+                // Suhina's automation button: an envelope glyph, lit in `control_active` while the
+                // track's automation lanes show.
+                let open = !zipped;
+                let response = ui.interact(r, id, Sense::click());
+                let (fill, glyph_ink) = if open {
+                    (c.control_active, c.text)
+                } else if response.hovered() {
+                    (c.menu_fill, c.text_secondary)
+                } else {
+                    (c.control_fill, c.text_secondary)
+                };
+                ui.painter().rect_filled(r, 0.0, fill.to_color32());
+                let g = r.shrink2(vec2(4.0, 4.0));
+                let line = vec![
+                    g.left_bottom(),
+                    pos2(g.left() + g.width() * 0.35, g.top()),
+                    pos2(g.left() + g.width() * 0.65, g.top()),
+                    g.right_bottom(),
+                ];
+                ui.painter()
+                    .add(Shape::line(line, Stroke::new(1.0, glyph_ink.to_color32())));
+                if response.clicked() {
+                    out.track_op = Some((
+                        channel,
+                        row.lane,
+                        crate::ui::track_menu::TrackOp::ToggleZip,
+                    ));
+                }
+            }
+            MONITOR => {
+                // Suhina's monitor button: its mode's name, lit in `control_active` while monitoring.
+                // Honeydew's monitoring is a flag, so the modes are `On` and `Off`.
+                let on = file.input_monitoring;
+                let response = ui.interact(r, id, Sense::click());
+                let (fill, text_ink) = if on {
+                    (c.control_active, c.text)
+                } else if response.hovered() {
+                    (c.menu_fill, c.text_secondary)
+                } else {
+                    (c.control_fill, c.text_secondary)
+                };
+                ui.painter().rect_filled(r, 0.0, fill.to_color32());
+                ui.painter().text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    if on { "On" } else { "Off" },
+                    m.font_id(FontSize::Pt8),
+                    text_ink.to_color32(),
+                );
+                if response.clicked() {
+                    file.input_monitoring = !on;
+                    out.song_changed = true;
+                }
+            }
+            SEND0 | SEND1 => {
+                // Suhina's send tile: the return's letter and the level in dB over a small rail along
+                // the bottom. The drag law is the rack's send slider's (the level is param
+                // `0x2000 + target`), so the tile is painted over the slider's own face.
+                let Some(&(send_i, target_id, letter)) =
+                    sends.get(if leaf == SEND0 { 0 } else { 1 })
+                else {
+                    continue;
+                };
+                let menu = ParamMenu::bound(links::has(&linked, 0, 0x2000 + target_id));
+                let display = |v| CHANNEL_PARAMS[0].display_text(v);
+                let control = Control {
+                    menu,
+                    ..Control::new(id, r, "", ink, 0.8531)
+                };
+                let send = &mut file.sends[send_i];
+                let changed =
+                    widgets::h_slider(ui, cx, &control, &mut send.level, display).changed();
+                let level = send.level;
+                send_tile(
+                    ui.painter(),
+                    r,
+                    letter,
+                    level,
+                    c.control_fill,
+                    ink_on(c.control_fill, cx.theme),
+                    c.text_hint,
+                    m,
+                );
+                let target = AutomationTarget {
+                    instance_id: 0,
+                    param: 0x2000 + target_id,
+                };
+                if changed {
+                    out.changes.push((channel, target, level));
+                }
+                if let Some(touch) = Touch::new(target, widgets::signal(ui, id)) {
+                    out.touch = Some((channel, touch));
+                }
+            }
+            FOLD => {
+                // The fold triangle is drawn in [`show`]; the click asks for the track-menu op.
+                let response = ui.interact(r, id, Sense::click());
+                if response.clicked() {
+                    out.track_op = Some((
+                        channel,
+                        row.lane,
+                        crate::ui::track_menu::TrackOp::ToggleCollapsed,
+                    ));
+                }
+            }
+            _ => {}
         }
     }
 }
+
+/// Suhina's send tile (`send_field`): the return's letter and the level in dB over a small rail along
+/// the bottom, the rail's fill by the level over -70…0 dB.
+fn send_tile(
+    painter: &eframe::egui::Painter,
+    rect: Rect,
+    letter: char,
+    level: f32,
+    bg: Rgba,
+    pointer: Rgba,
+    hint: Rgba,
+    m: &Metrics,
+) {
+    painter.rect_filled(rect, 0.0, bg.to_color32());
+    let rail = Rect::from_min_max(
+        pos2(rect.left() + 4.0, rect.bottom() - 3.0),
+        pos2(rect.right() - 4.0, rect.bottom() - 1.5),
+    );
+    let quiet = mix(bg, pointer, 0.25);
+    painter.rect_filled(rail, 1.0, quiet.to_color32());
+    let position = if level > 0.0 {
+        ((f64::from(channel_level_db(level)) - SEND_DB_LOW) / (0.0 - SEND_DB_LOW)) as f32
+    } else {
+        0.0
+    }
+    .clamp(0.0, 1.0);
+    let fill = Rect::from_min_size(rail.min, vec2(rail.width() * position, rail.height()));
+    if fill.width() >= 1.0 {
+        painter.rect_filled(fill, 1.0, mix(quiet, pointer, 0.4).to_color32());
+    }
+    let text = rect.translate(vec2(0.0, -1.0));
+    let font = m.font_id(FontSize::Pt8);
+    painter.text(
+        text.left_center(),
+        Align2::LEFT_CENTER,
+        letter.to_string(),
+        font.clone(),
+        hint.to_color32(),
+    );
+    painter.text(
+        text.right_center(),
+        Align2::RIGHT_CENTER,
+        CHANNEL_PARAMS[0].display_text(level),
+        font,
+        pointer.to_color32(),
+    );
+}
+
 
 /// A sub-track row's slider: only on an automation lane of a module param (instance ≠ 0), drawn with a `menuFill` track
 /// and thumb rim, showing the param's live value and setting it, reset to the param's reset value.

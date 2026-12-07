@@ -632,6 +632,13 @@ impl RangeSelect {
         let over = painter.with_clip_rect(painter.clip_rect().intersect(rect));
         let (x0, beat_w) = (at.axis.origin, at.axis.beat_w);
         ruler_marks(&over, at.strip, at.strip, x0, beat_w, at.sig, cx);
+        // Suhina's loop brace: a 6 pt bar in the accent along the range's bottom, under the ruler's
+        // numbers (`loop-region[checked]`). The fill above it stays: it is the selected region.
+        let bar = Rect::from_x_y_ranges(
+            x(r.start)..=x(r.end),
+            rect.bottom() - 6.0..=rect.bottom(),
+        );
+        painter.rect_filled(bar, 0.0, c.accent.to_color32());
         for edge in [r.start, r.end] {
             let w = if moving == Some(edge) { 12.0 } else { 4.0 } * t;
             let bar = Rect::from_x_y_ranges(x(edge) - w / 2.0..=x(edge) + w / 2.0, ys.clone());
@@ -1279,6 +1286,12 @@ mod tests {
             assert!(
                 rig.rects(control)
                     .contains(&Rect::from_x_y_ranges(x1..=x3, 0.0..=42.0))
+            );
+            // Suhina's loop brace: a 6 pt accent bar along the range's bottom, under the ruler's numbers.
+            let accent = theme.colors.accent.to_color32();
+            assert!(
+                rig.rects(accent)
+                    .contains(&Rect::from_x_y_ranges(x1..=x3, 36.0..=42.0))
             );
             assert_eq!(rig.rects(module), []);
             assert!(rig.rects(INK).iter().all(|r| r.width() == 8.0));

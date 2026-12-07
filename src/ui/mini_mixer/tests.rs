@@ -40,61 +40,99 @@ fn xs_u(placed: &[(NodeId, Rect)]) -> Vec<(NodeId, f32, f32)> {
 // ---- the stack ----
 
 #[test]
-fn at_c_1_the_stack_is_header_mute_solo_pan_and_level_at_their_u() {
-    // A 13.5 U row, 2 U less the 1 px gap: header 0–1.5, mute 1.5–3, `Solo` 3–4.5, pan 4.5–7.25, level 7.25–13.25.
-    // The same in points at ppp 1 and 2 (U = 32 points at both).
+fn at_c_1_a_primary_row_is_two_lines_fold_and_name_then_buttons_volume_and_pan() {
+    // A 13.5 U row, 2 U less the 1 px gap, at ppp 1 and 2: Suhina's Side shape, name first.
+    // Line 1 (y 6.5–26.5 at ppp 1): the fold slot at 12–32, the name at 38–410.
+    // Line 2 (y 36.5–56.5): the track-on toggle at 37–67, `Solo` at 69–95, the level at 101–366, pan at 370–410.
+    // The x ranges are the same at both ppps; the y lines shift by the 1 px gap's half point.
     for ppp in [1.0, 2.0] {
         let row = r(0.0, 0.0, 13.5 * U, ROW_H - 1.0 / ppp);
-        let placed = parts(RowKind::Primary, row, true, &m(ppp));
+        let placed = parts(RowKind::Primary, row, true, HeaderFlags::default(), &m(ppp));
         assert_eq!(
             xs_u(&placed),
             [
-                (HEADER, 0.0, 1.5),
-                (MUTE, 1.5, 3.0),
-                (SOLO, 3.0, 4.5),
-                (PAN, 4.5, 7.25),
-                (LEVEL, 7.25, 13.25)
+                (FOLD, 12.0 / U, 1.0),
+                (HEADER, 38.0 / U, 410.0 / U),
+                (MUTE, 37.0 / U, 67.0 / U),
+                (SOLO, 69.0 / U, 95.0 / U),
+                (LEVEL, 101.0 / U, 366.0 / U),
+                (PAN, 370.0 / U, 410.0 / U),
             ],
             "ppp {ppp}"
         );
-        // Every part is the full row height less the gap.
-        assert!(
-            placed.iter().all(|p| p.1.y_range() == row.y_range()),
-            "ppp {ppp}"
-        );
+        let line = |id: NodeId| {
+            (placed.iter().find(|p| p.0 == id).unwrap().1.y_range())
+        };
+        let slack = (row.height() - 62.0) / 2.0;
+        assert_eq!(line(FOLD), (6.0 + slack)..(26.0 + slack), "ppp {ppp}");
+        assert_eq!(line(MUTE), (36.0 + slack)..(56.0 + slack), "ppp {ppp}");
     }
+}
+
+#[test]
+fn a_full_primary_row_has_the_automation_button_sends_and_arm_and_monitor_on_their_lines() {
+    // The same row with every header control: the automation button and two send fields join line 1, the
+    // arm and monitor buttons join line 2. Line 1: fold 12–32, auto 34–60, name 66–273, sends 279–343 and
+    // 346–410. Line 2: track-on 37–67, `Solo` 69–95, arm 97–123, monitor 125–157, level 163–366, pan 370–410.
+    let flags = HeaderFlags {
+        armable: true,
+        notes: true,
+        lanes: true,
+        sends: 2,
+        collapsed: false,
+    };
+    let row = r(0.0, 0.0, 13.5 * U, ROW_H - 1.0);
+    let placed = parts(RowKind::Primary, row, true, flags, &m(1.0));
+    assert_eq!(
+        xs_u(&placed),
+        [
+            (FOLD, 12.0 / U, 1.0),
+            (AUTO, 34.0 / U, 60.0 / U),
+            (HEADER, 66.0 / U, 273.0 / U),
+            (SEND0, 279.0 / U, 343.0 / U),
+            (SEND1, 346.0 / U, 410.0 / U),
+            (MUTE, 37.0 / U, 67.0 / U),
+            (SOLO, 69.0 / U, 95.0 / U),
+            (ARM, 97.0 / U, 123.0 / U),
+            (MONITOR, 125.0 / U, 157.0 / U),
+            (LEVEL, 163.0 / U, 366.0 / U),
+            (PAN, 370.0 / U, 410.0 / U),
+        ]
+    );
 }
 
 #[test]
 fn the_masters_unsolo_all_takes_mute_and_solo_so_its_pan_and_level_line_up() {
     let row = r(0.0, 0.0, 13.5 * U, 63.0);
-    let placed = parts(RowKind::Master, row, true, &m(1.0));
+    let placed = parts(RowKind::Master, row, true, HeaderFlags::default(), &m(1.0));
     assert_eq!(
         xs_u(&placed),
         [
-            (HEADER, 0.0, 1.5),
-            (UNSOLO, 1.5, 4.5),
-            (PAN, 4.5, 7.25),
-            (LEVEL, 7.25, 13.25)
+            (FOLD, 12.0 / U, 1.0),
+            (HEADER, 38.0 / U, 410.0 / U),
+            (UNSOLO, 37.0 / U, 95.0 / U),
+            (LEVEL, 101.0 / U, 366.0 / U),
+            (PAN, 370.0 / U, 410.0 / U),
         ]
     );
+    // The name leaf is the header's rect.
     assert_eq!(
-        header_rect(RowKind::Master, row, true, &m(1.0)),
-        r(0.0, 0.0, 1.5 * U, 63.0)
+        header_rect(RowKind::Master, row, true, HeaderFlags::default(), &m(1.0)),
+        r(38.0, 6.5, 410.0, 26.5)
     );
     assert_eq!(
-        header_rect(RowKind::Primary, row, true, &m(1.0)),
-        r(0.0, 0.0, 1.5 * U, 63.0)
+        header_rect(RowKind::Primary, row, true, HeaderFlags::default(), &m(1.0)),
+        r(38.0, 6.5, 410.0, 26.5)
     );
 }
 
 #[test]
 fn a_sub_track_row_is_a_4_5_u_header_and_an_8_75_u_slider() {
     let row = r(0.0, 64.0, 13.5 * U, 127.0);
-    let placed = parts(RowKind::Sub, row, true, &m(2.0));
+    let placed = parts(RowKind::Sub, row, true, HeaderFlags::default(), &m(2.0));
     assert_eq!(xs_u(&placed), [(HEADER, 0.0, 4.5), (SLIDER, 4.5, 13.25)]);
     assert_eq!(
-        header_rect(RowKind::Sub, row, true, &m(1.0)).width(),
+        header_rect(RowKind::Sub, row, true, HeaderFlags::default(), &m(1.0)).width(),
         4.5 * U
     );
 }
@@ -104,11 +142,15 @@ fn collapsed_or_animating_the_header_is_the_whole_row_and_nothing_else_takes_spa
     for kind in [RowKind::Primary, RowKind::Master, RowKind::Sub] {
         // c = 0.5: 7.5 U.
         let row = r(0.0, 0.0, 7.5 * U, 63.0);
-        let placed = parts(kind, row, false, &m(1.0));
+        let placed = parts(kind, row, false, HeaderFlags::default(), &m(1.0));
         assert_eq!(ids(&placed), [HEADER]);
-        assert_eq!(header_rect(kind, row, false, &m(1.0)), row);
+        assert_eq!(
+            header_rect(kind, row, false, HeaderFlags::default(), &m(1.0)),
+            row
+        );
     }
 }
+
 
 #[test]
 fn the_meter_law() {
@@ -347,22 +389,86 @@ fn rows_are_the_tinted_header_fill_and_sub_tracks_control_fill_never_the_channel
 
 #[test]
 fn only_the_current_channels_cell_is_filled_with_its_colour_and_its_icon_drawn_in_module_fill() {
-    for expanded in [false, true] {
-        let rig = Rig::new(expanded);
-        let cell = |i: usize| row(i, 1.5 * U);
-        // The synth (row 1) is current: its 1.5 U cell at full row height.
-        assert!(
-            rig.rects().contains(&(cell(1), rig.ink(1))),
-            "expanded {expanded}"
-        );
-        assert!(!(rig.rects().iter()).any(|&(r, f)| r == cell(4) && f == rig.ink(2)));
-        let icon_fills: Vec<Color32> = (rig.shapes.iter())
+    // Collapsed: the current synth's 1.5 U cell is filled with its colour, its icon drawn in moduleFill.
+    let rig = Rig::new(false);
+    let cell = |i: usize| row(i, 1.5 * U);
+    assert!(rig.rects().contains(&(cell(1), rig.ink(1))));
+    assert!(!(rig.rects().iter()).any(|&(r, f)| r == cell(4) && f == rig.ink(2)));
+    let icon_fills: Vec<Color32> = (rig.shapes.iter())
+        .filter_map(|s| match &s.shape {
+            Shape::Path(p) if p.points.len() > 3 && cell(1).contains(p.points[0]) => Some(p.fill),
+            Shape::Rect(rr)
+                if rr.rect.width() < 1.5 * U && cell(1).contains(rr.rect.center()) =>
+            {
+                Some(if rr.fill == Color32::TRANSPARENT {
+                    rr.stroke.color
+                } else {
+                    rr.fill
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !icon_fills.is_empty()
+            && icon_fills
+                .iter()
+                .all(|&f| f == colors().module_fill.to_color32())
+    );
+    // The drums' icon is in its channel colour, on the row.
+    let drums_icon = (rig.shapes.iter()).any(|s| match &s.shape {
+        Shape::Rect(rr) => {
+            cell(4).contains(rr.rect.center())
+                && rr.fill == rig.ink(2)
+                && rr.rect.width() < 1.5 * U
+        }
+        _ => false,
+    });
+    assert!(drums_icon);
+}
+
+#[test]
+fn expanded_the_band_is_6_pt_of_the_channel_colour_and_the_icon_is_in_the_names_ink() {
+    let rig = Rig::new(true);
+    // Row 1 is channel 1 (MiniSynth, the current channel): the band at its left edge, a row tall less the gap.
+    assert!(rig.rects().contains(&(row(1, 6.0), rig.ink(1))));
+    // The type icon sits in the name leaf's left 16 pt, in the ink that reads on the tinted header fill.
+    let theme = theme_by_id(0);
+    let name_ink = |channel: usize, current: bool| {
+        let fill = if current {
+            mix(
+                colors().header_selected,
+                channel_color(rig.song.channels[channel].hue, &theme),
+                HEADER_TINT,
+            )
+        } else {
+            mix(
+                colors().module_fill,
+                channel_color(rig.song.channels[channel].hue, &theme),
+                HEADER_TINT,
+            )
+        };
+        ink_on(fill, &theme).to_color32()
+    };
+    // The icon's 16 pt box, widened by a point: the first line's height, left of the name text (which
+    // starts at 57) and right of the fold triangle (which ends at 32).
+    let icon_box = |i: usize| {
+        r(
+            37.0,
+            i as f32 * ROW_H + 6.5,
+            55.0,
+            i as f32 * ROW_H + 26.5,
+        )
+    };
+    let icon_fills = |i: usize| -> Vec<Color32> {
+        let box_ = icon_box(i);
+        (rig.shapes.iter())
             .filter_map(|s| match &s.shape {
-                Shape::Path(p) if p.points.len() > 3 && cell(1).contains(p.points[0]) => {
+                Shape::Path(p) if p.points.len() > 3 && box_.contains(p.points[0]) => {
                     Some(p.fill)
                 }
                 Shape::Rect(rr)
-                    if rr.rect.width() < 1.5 * U && cell(1).contains(rr.rect.center()) =>
+                    if rr.rect.width() < 16.0 && box_.contains(rr.rect.center()) =>
                 {
                     Some(if rr.fill == Color32::TRANSPARENT {
                         rr.stroke.color
@@ -372,25 +478,20 @@ fn only_the_current_channels_cell_is_filled_with_its_colour_and_its_icon_drawn_i
                 }
                 _ => None,
             })
-            .collect();
-        assert!(
-            !icon_fills.is_empty()
-                && icon_fills
-                    .iter()
-                    .all(|&f| f == colors().module_fill.to_color32())
-        );
-        // The drums' icon is in its channel colour, on the row.
-        let drums_icon = (rig.shapes.iter()).any(|s| match &s.shape {
-            Shape::Rect(rr) => {
-                cell(4).contains(rr.rect.center())
-                    && rr.fill == rig.ink(2)
-                    && rr.rect.width() < 1.5 * U
-            }
-            _ => false,
-        });
-        assert!(drums_icon, "expanded {expanded}");
-    }
+            .collect()
+    };
+    let synth = icon_fills(1);
+    assert!(
+        !synth.is_empty() && synth.iter().all(|&f| f == name_ink(1, true)),
+        "{synth:?}"
+    );
+    let drums = icon_fills(4);
+    assert!(
+        !drums.is_empty() && drums.iter().all(|&f| f == name_ink(2, false)),
+        "{drums:?}"
+    );
 }
+
 
 #[test]
 fn the_current_channels_rows_are_drawn_last() {
@@ -446,7 +547,7 @@ fn controls_and_labels_show_only_at_c_1() {
 }
 
 #[test]
-fn the_name_is_8_pt_right_and_top_in_the_ink_that_reads_on_the_header_fill_with_the_kinds_default() {
+fn the_name_is_14_pt_left_after_its_type_icon_in_the_ink_that_reads_on_the_header_fill() {
     let mut rig = Rig::new(true);
     rig.song.channels[2].name = String::new();
     rig.song.add_channel(ChannelKind::EffectTrack);
@@ -454,7 +555,7 @@ fn the_name_is_8_pt_right_and_top_in_the_ink_that_reads_on_the_header_fill_with_
     rig.frame(vec![]);
     let texts = rig.texts();
     let find = |label: &str| texts.iter().find(|t| t.0 == label).cloned().expect(label);
-    // 8 pt at U = 32: floor(32·8/16) = 16 px. The name's ink reads on the tinted header fill.
+    // 14 pt at U = 32: floor(32·14/16) = 28 px. The name's ink reads on the tinted header fill.
     let theme = theme_by_id(0);
     let name_ink = |channel: usize, current: bool| {
         let fill = if current {
@@ -472,22 +573,21 @@ fn the_name_is_8_pt_right_and_top_in_the_ink_that_reads_on_the_header_fill_with_
         };
         ink_on(fill, &theme).to_color32()
     };
+    // Left-aligned after the 16 pt type icon and a 3 pt gap: the name leaf starts at 38, so the text starts
+    // at 57. Its centre is the first line's centre.
     let (_, color, size, rect) = find("MiniSynth");
-    assert_eq!((color, size), (name_ink(1, true), 16.0));
-    // Right-aligned 0.5 U from the row's right edge, its top t below the row's.
-    assert!(
-        (rect.right() - (13.5 * U - 0.5 * U)).abs() < 1.0,
-        "{rect:?}"
-    );
-    assert!((rect.top() - (ROW_H + T)).abs() < 1e-3, "{rect:?}");
-    find("MASTER");
+    assert_eq!((color, size), (name_ink(1, true), 28.0));
+    assert!((rect.left() - 57.0).abs() < 1.0, "{rect:?}");
+    assert!((rect.center().y - (ROW_H + 16.5)).abs() < 1.0, "{rect:?}");
+    assert_eq!(find("MASTER").1, name_ink(0, false));
     assert_eq!(find("CHANNEL").1, name_ink(2, false));
     find("AUX");
-    // A sub-track row shows its track's name.
+    // A sub-track row shows its track's name, 8 pt, right and top, as before.
     let label = rig.song.channels[1].lanes[1].label.clone();
     assert!(!label.is_empty());
     assert_eq!(find(&label).3.top(), 2.0 * ROW_H + T);
 }
+
 
 #[test]
 fn a_long_name_is_cut_in_the_middle_keeping_five_characters() {
@@ -504,41 +604,44 @@ fn a_long_name_is_cut_in_the_middle_keeping_five_characters() {
     assert!(cut.3.width() <= 12.5 * U, "{:?}", cut.3);
 }
 
-/// A channel's part `id` at c = 1 (row `i`).
-fn part(kind: RowKind, i: usize, id: NodeId) -> Rect {
-    (parts(kind, row(i, 13.5 * U), true, &m(1.0)).into_iter())
+/// A channel's part `id` at c = 1 (row `i`), laid out with `flags`.
+fn part(kind: RowKind, i: usize, id: NodeId, flags: HeaderFlags) -> Rect {
+    (parts(kind, row(i, 13.5 * U), true, flags, &m(1.0)).into_iter())
         .find(|p| p.0 == id)
         .unwrap()
         .1
 }
 
-/// Suhina's header buttons: the track-on toggle (30 × 16) and `Solo` (26 × 16), centred in their leaf.
-fn header_button(leaf: Rect, w: f32) -> Rect {
-    Rect::from_center_size(leaf.center(), vec2(w, HEADER_BUTTON_H.min(leaf.height())))
+/// The header flags for the rig's song at row `i`: the synth (row 1) is armable, monitored and has lanes;
+/// the drums (row 4) is armable and monitored; the master and the sub rows have none.
+fn row_flags(rig: &Rig, i: usize) -> HeaderFlags {
+    let rows = track_rows(&rig.song, false);
+    header_flags(&rig.song, &rows[i])
 }
 
 #[test]
-fn mute_is_the_track_number_button_light_while_on_and_a_tap_toggles_param_2() {
+fn mute_is_the_track_number_button_in_control_selected_while_on_and_a_tap_toggles_param_2() {
     let mut rig = Rig::new(true);
-    let mute = part(RowKind::Primary, 1, MUTE);
-    let button = header_button(mute, TRACK_ON_W);
+    let mute = part(RowKind::Primary, 1, MUTE, row_flags(&rig, 1));
     let look = |rig: &Rig| {
         let fill = (rig.rects().into_iter())
-            .find(|&(r, _)| r == button)
+            .find(|&(r, _)| r == mute)
             .map(|(_, f)| f)
             .unwrap();
         let label = (rig.texts().into_iter())
-            .find(|t| t.0 == "2" && button.contains(t.3.center()))
+            .find(|t| t.0 == "2" && mute.contains(t.3.center()))
             .unwrap();
         (fill, label.1, label.2)
     };
-    let (text, module_fill, background) = (
-        colors().text.to_color32(),
-        colors().module_fill.to_color32(),
+    let (control_selected, control_fill, background) = (
+        colors().control_selected.to_color32(),
+        colors().control_fill.to_color32(),
         colors().background.to_color32(),
     );
-    // Mute 0, audible: a light button, the track's number in the dark background colour; 8 pt (16 px).
-    assert_eq!(look(&rig), (text, background, 16.0));
+    // Mute 0, audible: a `controlSelected` button, the track's number in the dark background colour;
+    // 8 pt (16 px). The button is its leaf: 30 pt wide, on the second line.
+    assert_eq!(mute.width(), TRACK_ON_W);
+    assert_eq!(look(&rig), (control_selected, background, 16.0));
     rig.tap(mute.center());
     let target = AutomationTarget {
         instance_id: 0,
@@ -546,10 +649,10 @@ fn mute_is_the_track_number_button_light_while_on_and_a_tap_toggles_param_2() {
     };
     assert_eq!(rig.changes, [(1, target, 1.0)]);
     assert_eq!(rig.song.channels[1].params.0[2], 1.0);
-    // Off the button (a hovered one is lit): a `moduleFill` button, the number dimmed toward the background.
+    // Off the button (a hovered one is lit): a `controlFill` button, the number dimmed toward the background.
     rig.frame(vec![Event::PointerMoved(pos2(1000.0, 500.0))]);
     let dim = mix(colors().text, colors().background, 0.5).to_color32();
-    assert_eq!(look(&rig), (module_fill, dim, 16.0));
+    assert_eq!(look(&rig), (control_fill, dim, 16.0));
     // The touch goes to the app's recent control.
     assert_eq!(rig.touch.map(|t| (t.0, t.1.target)), Some((1, target)));
 }
@@ -557,33 +660,33 @@ fn mute_is_the_track_number_button_light_while_on_and_a_tap_toggles_param_2() {
 #[test]
 fn solo_is_a_rect_button_with_the_accent_fill_while_on_and_a_tap_toggles_param_3() {
     let mut rig = Rig::new(true);
-    let solo = part(RowKind::Primary, 1, SOLO);
-    let button = header_button(solo, SOLO_BTN_W);
-    let (text, module_fill, accent, on_accent) = (
-        colors().text.to_color32(),
-        colors().module_fill.to_color32(),
+    let solo = part(RowKind::Primary, 1, SOLO, row_flags(&rig, 1));
+    let (text_secondary, control_fill, accent, on_accent) = (
+        colors().text_secondary.to_color32(),
+        colors().control_fill.to_color32(),
         colors().accent.to_color32(),
         colors().text_on_accent.to_color32(),
     );
     let look = |rig: &Rig| {
         let fill = (rig.rects().into_iter())
-            .find(|&(r, _)| r == button)
+            .find(|&(r, _)| r == solo)
             .map(|(_, f)| f)
             .unwrap();
         let label = (rig.texts().into_iter())
-            .find(|t| t.0 == "Solo" && button.contains(t.3.center()))
+            .find(|t| t.0 == "Solo" && solo.contains(t.3.center()))
             .unwrap();
         (fill, label.1, label.2)
     };
-    // Off: a `moduleFill` button under `text`; 8 pt (16 px).
-    assert_eq!(look(&rig), (module_fill, text, 16.0));
+    // Off: a `controlFill` button, the label in the secondary text; 8 pt (16 px). The button is its leaf.
+    assert_eq!(solo.width(), BTN_W);
+    assert_eq!(look(&rig), (control_fill, text_secondary, 16.0));
     rig.tap(solo.center());
     assert_eq!(rig.song.channels[1].params.0[3], 1.0);
     // Off the button (a hovered one is lit): the accent fill, the label in the accent's text colour.
     rig.frame(vec![Event::PointerMoved(pos2(1000.0, 500.0))]);
     assert_eq!(look(&rig), (accent, on_accent, 16.0));
     // Not exclusive: the drums' Solo goes on too, the synth's stays.
-    rig.tap(part(RowKind::Primary, 4, SOLO).center());
+    rig.tap(part(RowKind::Primary, 4, SOLO, row_flags(&rig, 4)).center());
     assert_eq!(
         (
             rig.song.channels[1].params.0[3],
@@ -603,11 +706,12 @@ fn solo_is_a_rect_button_with_the_accent_fill_while_on_and_a_tap_toggles_param_3
     );
 }
 
+
 #[test]
 fn pan_and_level_follow_the_finger_one_to_one_and_a_double_tap_resets_them() {
     let mut rig = Rig::new(true);
-    let level = part(RowKind::Primary, 1, LEVEL);
-    let pan = part(RowKind::Master, 0, PAN);
+    let level = part(RowKind::Primary, 1, LEVEL, row_flags(&rig, 1));
+    let pan = part(RowKind::Master, 0, PAN, row_flags(&rig, 0));
     // The level track runs 0.5 U in from both ends: a quarter of it is +0.25.
     let track = level.width() - U;
     let v0 = rig.song.channels[1].params.0[0];
@@ -636,8 +740,8 @@ fn the_sliders_are_suhina_fields_a_capsule_for_level_a_flat_field_for_pan() {
     rig.song.channels[1].params.0[0] = 0.0;
     rig.frame(vec![]);
     let (pan, level) = (
-        part(RowKind::Primary, 1, PAN),
-        part(RowKind::Primary, 1, LEVEL),
+        part(RowKind::Primary, 1, PAN, row_flags(&rig, 1)),
+        part(RowKind::Primary, 1, LEVEL, row_flags(&rig, 1)),
     );
     let (control_fill, text, pan_background, control_selected) = (
         colors().control_fill.to_color32(),
@@ -696,43 +800,53 @@ fn peak(channel: usize, left: f32, right: f32) -> ModuleMeter {
 }
 
 #[test]
-fn expanded_meters_are_two_bars_inside_the_level_slider() {
+fn the_meter_is_two_vertical_bars_at_the_headers_right_edge_green_below_minus_3_db_gold_above() {
     let mut rig = Rig::new(true);
     rig.meters = vec![peak(2, 1.0, 0.5)];
     rig.frame(vec![]);
-    let level = part(RowKind::Primary, 4, LEVEL);
-    let ink = rig.ink(2);
-    let mut bars: Vec<Rect> = (rig.rects().into_iter())
-        .filter(|&(rr, f)| {
-            f == ink
-                && level.contains(rr.center())
-                && rr.height() < 0.5 * U
-                && rr.height() != 3.0 * T
-        })
-        .map(|p| p.0)
-        .collect();
-    bars.sort_by(|a, b| b.bottom().total_cmp(&a.bottom()));
-    let h = level.height() / 8.0;
-    let lower_bottom = level.bottom() - 0.25 * U;
-    let len = level.width() - U;
-    let near =
-        |a: Rect, b: Rect| (a.min - b.min).length() < 1e-3 && (a.max - b.max).length() < 1e-3;
-    let want = |bottom: f32, v: f32| {
-        r(
-            level.left() + 0.5 * U,
-            bottom - h,
-            level.left() + 0.5 * U + len * meter(v),
-            bottom,
+    let (normal, hot) = (
+        colors().meter_normal.to_color32(),
+        colors().meter_hot.to_color32(),
+    );
+    // Row 4 (the drums) is 256–319: the meter is 50 pt tall, centred, at x 416–426.
+    let meter_rect = r(416.0, 262.5, 426.0, 312.5);
+    let near = |a: Rect, b: Rect| (a.min - b.min).length() < 0.01 && (a.max - b.max).length() < 0.01;
+    let bar = |i: usize, v: f32| {
+        let fill = meter(v);
+        let green = fill.min(0.783) * 50.0;
+        let gold = (fill - 0.783).max(0.0) * 50.0;
+        let x = 416.0 + i as f32 * 6.0;
+        (
+            r(x, meter_rect.bottom() - green, x + 4.0, meter_rect.bottom()),
+            r(
+                x,
+                meter_rect.bottom() - green - gold,
+                x + 4.0,
+                meter_rect.bottom() - green,
+            ),
         )
     };
-    assert_eq!(bars.len(), 2, "{bars:?}");
-    assert!(near(bars[0], want(lower_bottom, 1.0)), "{:?}", bars[0]);
-    assert!(
-        near(bars[1], want(lower_bottom - h - 1.0, 0.5)),
-        "{:?}",
-        bars[1]
-    );
+    let (green0, gold0) = bar(0, 1.0);
+    let (green1, _) = bar(1, 0.5);
+    let rects = rig.rects();
+    let in_meter = |rr: Rect| meter_rect.contains(rr.center());
+    let greens: Vec<Rect> = (rects.iter())
+        .filter(|&&(rr, f)| f == normal && in_meter(rr))
+        .map(|&(rr, _)| rr)
+        .collect();
+    let golds: Vec<Rect> = (rects.iter())
+        .filter(|&&(rr, f)| f == hot && in_meter(rr))
+        .map(|&(rr, _)| rr)
+        .collect();
+    // The left peak (0 dB) fills past -3 dB: a green bar to -3 dB and a gold bar above it. The right peak
+    // (-6 dB) stays green.
+    assert_eq!(greens.len(), 2, "{greens:?}");
+    assert!(greens.iter().any(|&rr| near(rr, green0)), "{greens:?}");
+    assert!(greens.iter().any(|&rr| near(rr, green1)), "{greens:?}");
+    assert_eq!(golds.len(), 1, "{golds:?}");
+    assert!(near(golds[0], gold0), "{golds:?}");
 }
+
 
 #[test]
 fn collapsed_meters_are_two_t_wide_bars_at_the_cells_right_edge() {
@@ -814,7 +928,7 @@ fn a_module_param_track_shows_a_menu_fill_slider_bound_to_the_param() {
     let menu_fill = colors().menu_fill.to_color32();
     // Row 2 is the Pan lane (channel scope: no slider), row 3 the module lane.
     let target = module(&rig.song);
-    let (pan, module) = (part(RowKind::Sub, 2, SLIDER), part(RowKind::Sub, 3, SLIDER));
+    let (pan, module) = (part(RowKind::Sub, 2, SLIDER, HeaderFlags::default()), part(RowKind::Sub, 3, SLIDER, HeaderFlags::default()));
     // Suhina's field: a 16 pt capsule in `menuFill`, no thumb; the Pan lane has no field at all.
     let field = |leaf: Rect| {
         r(
@@ -892,7 +1006,7 @@ fn a_tremolo_max_tracks_slider_below_min_lowers_min_in_the_song() {
     let lane = ch.lanes.iter_mut().find(|l| l.target == Some(old)).unwrap();
     lane.target = Some(max);
     rig.frame(vec![]);
-    let slider = part(RowKind::Sub, 3, SLIDER);
+    let slider = part(RowKind::Sub, 3, SLIDER, HeaderFlags::default());
     let len = slider.width() - U;
     let from = pos2(slider.left() + 0.5 * U + 0.8 * len, slider.center().y);
     rig.drag(from, from - vec2(0.5 * len, 0.0));

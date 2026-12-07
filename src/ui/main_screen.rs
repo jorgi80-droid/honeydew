@@ -682,7 +682,8 @@ impl MainScreen {
             // collapsed track's mini mute and `Solo` (#100) are drawn over it later, so they take their own touches.
             let header = if expanded && !tracks[i].collapsed {
                 let cells = row.intersect(column).with_max_y(top + h - 1.0 / m.ppp());
-                mini_mixer::header_rect(RowKind::of(app.song, &tracks[i]), cells, true, m)
+                let flags = mini_mixer::header_flags(app.song, &tracks[i]);
+                mini_mixer::header_rect(RowKind::of(app.song, &tracks[i]), cells, true, flags, m)
             } else {
                 row.intersect(column)
             };
@@ -789,7 +790,7 @@ impl MainScreen {
             let row = Rect::from_x_y_ranges(column.x_range(), top..=top + row_h * t.rows());
             ui.painter_at(track_area).rect_filled(row, 0.0, veil);
         }
-        if !out.changes.is_empty() {
+        if !out.changes.is_empty() || out.song_changed {
             app.channel_param_edited();
         }
         for (channel, target, value) in out.changes {
@@ -828,7 +829,10 @@ impl MainScreen {
         self.add_channel_open |= add.clicked();
         let screen = ui.max_rect();
         actions.add = self.add_channel_popup(ui.ctx(), add_center, screen, &cx);
-        actions.track = self.track_menu(ui.ctx(), app.song, screen, &cx);
+        // The header's own buttons (fold, automation) ask for a track op too; the popup's wins when both fired.
+        actions.track = self
+            .track_menu(ui.ctx(), app.song, screen, &cx)
+            .or(out.track_op);
         actions.insert = self.insert_popup(ui.ctx(), screen, &cx);
 
         // Before the knob, which covers it at beat 0 and takes the touches there while it shows. The grid size is an
@@ -2449,9 +2453,15 @@ fn paint_track_rows(
         };
         let from = lane.left().max(axis.x(0.0));
         painter.rect_filled(lane.with_min_x(from), 0.0, fill.to_color32());
+        // Suhina's grid: the bar lines in `grid_major`, the beat and finer lines in `grid_minor`.
         for &(x, w) in &lines {
             let line = Rect::from_x_y_ranges(x..=x + w, lane.y_range());
-            grid_painter.rect_filled(line, 0.0, bg);
+            let ink = if w >= 4.0 * px {
+                c.grid_major
+            } else {
+                c.grid_minor
+            };
+            grid_painter.rect_filled(line, 0.0, ink.to_color32());
         }
     }
 }
@@ -3634,36 +3644,37 @@ mod tests {
     }
 
     #[test]
-    fn the_rows_beat_lines_are_background_4_2_1_px_centred_on_marks_at_least_0_6_u_apart() {
-        // 38.4 points a beat at U 32: half beats are 19.2 apart, 0.6 U, and quarters would be closer. Bars 4 px, beats
-        // 2 px, half beats 1 px, each ⌊w/2⌋ px left of its mark rounded to the pixel grid. Drums' row (y TOP + 64, 63
-        // tall).
+    fn the_rows_beat_lines_are_the_grid_tokens_4_2_1_px_centred_on_marks_at_least_0_6_u_apart() {
+        // 38.4 points a beat at U 32: half beats are 19.2 apart, 0.6 U, and quarters would be closer. Bars 4 px in
+        // `grid_major`, beats 2 px and half beats 1 px in `grid_minor`, each ⌊w/2⌋ px left of its mark rounded to
+        // the pixel grid. Drums' row (y TOP + 64, 63 tall).
         let mut rig = Rig::new(song_with_a_clip());
         let f = rig.frame(vec![]);
-        let bg = theme_by_id(0).colors.background.to_color32();
-        let mut lines: Vec<(f32, f32)> = (f.shapes.iter())
+        let c = theme_by_id(0).colors;
+        let (major, minor) = (c.grid_major.to_color32(), c.grid_minor.to_color32());
+        let mut lines: Vec<(f32, f32, Color32)> = (f.shapes.iter())
             .filter_map(|s| match &s.shape {
                 egui::Shape::Rect(r)
                     if (r.rect.top() - TOP - 64.0).abs() < 1e-3
                         && (r.rect.height() - 63.0).abs() < 1e-3
-                        && r.fill == bg =>
+                        && (r.fill == major || r.fill == minor) =>
                 {
-                    Some((r.rect.left(), r.rect.width()))
+                    Some((r.rect.left(), r.rect.width(), r.fill))
                 }
                 _ => None,
             })
             .collect();
         lines.sort_by(|a, b| a.0.total_cmp(&b.0));
         let want = [
-            (48.0, 4.0),
-            (69.0, 1.0),
-            (87.0, 2.0),
-            (108.0, 1.0),
-            (126.0, 2.0),
-            (146.0, 1.0),
-            (164.0, 2.0),
-            (184.0, 1.0),
-            (202.0, 4.0),
+            (48.0, 4.0, major),
+            (69.0, 1.0, minor),
+            (87.0, 2.0, minor),
+            (108.0, 1.0, minor),
+            (126.0, 2.0, minor),
+            (146.0, 1.0, minor),
+            (164.0, 2.0, minor),
+            (184.0, 1.0, minor),
+            (202.0, 4.0, major),
         ];
         assert_eq!(lines[..9], want);
         // At ppp 2 the same marks in half-point pixels: w px wide, ⌊w/2⌋ px left of the mark on the half-point grid.
@@ -3689,27 +3700,29 @@ mod tests {
                 paint_track_rows(ui.painter(), rect, 48.0, &tracks, axis, rows, &cx);
             });
         });
-        let mut lines: Vec<(f32, f32)> = (out.shapes.iter())
+        let mut lines: Vec<(f32, f32, Color32)> = (out.shapes.iter())
             .filter_map(|s| match &s.shape {
                 egui::Shape::Rect(r)
-                    if r.rect.top() == 112.0 && r.rect.height() == 63.5 && r.fill == bg =>
+                    if r.rect.top() == 112.0
+                        && r.rect.height() == 63.5
+                        && (r.fill == major || r.fill == minor) =>
                 {
-                    Some((r.rect.left(), r.rect.width()))
+                    Some((r.rect.left(), r.rect.width(), r.fill))
                 }
                 _ => None,
             })
             .collect();
         lines.sort_by(|a, b| a.0.total_cmp(&b.0));
         let want = [
-            (47.0, 2.0),
-            (67.0, 0.5),
-            (86.0, 1.0),
-            (105.5, 0.5),
-            (124.5, 1.0),
-            (144.0, 0.5),
-            (162.5, 1.0),
-            (182.5, 0.5),
-            (200.5, 2.0),
+            (47.0, 2.0, major),
+            (67.0, 0.5, minor),
+            (86.0, 1.0, minor),
+            (105.5, 0.5, minor),
+            (124.5, 1.0, minor),
+            (144.0, 0.5, minor),
+            (162.5, 1.0, minor),
+            (182.5, 0.5, minor),
+            (200.5, 2.0, major),
         ];
         assert_eq!(lines[..9], want);
     }
