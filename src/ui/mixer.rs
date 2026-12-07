@@ -1,70 +1,148 @@
-//! The mixer view: one 4 U strip per channel, master first, in a row that scrolls sideways.
+//! The mixer view: one 4.35 U strip per channel, master first, in a row that scrolls sideways.
 //!
-//! Gestures: the fader and the pan knob take the slider and knob laws ([`widgets`]), Mute and `Solo` the two-state tap;
-//! soloing never clears a strip outside the tapped channel and the channels it sends to ([`smart_solo`]). The master's
-//! mute/solo row holds `Unsolo All` ([`unsolo_all`]). A tap anywhere else on a strip makes its channel current
-//! ([`MixerState::selected`]). A touch that starts off the controls (or on a toggle, which takes no drags) scrolls the
-//! row by the editors' [`scroller`] law: still within 0.5 U of the touch-down, then 1:1, a fifth past either end, a
-//! fling on release and a spring back from past an end; a short one that stays calm is a strip tap. The wheel steps a
-//! strip per half strip of travel.
+//! Suhina's mixer strip (`MUSE-PACK/areas/mixer.md`, `mixer_strip.rs`): top to bottom, name (16 pt), output
+//! (16 pt), device list (16 pt a row), pan field (22 pt), dB readout (12 pt), fader with the scale left and
+//! the meter right, the input block on an audio track (52 pt), toggles (18 pt), sends (22 pt). Each part
+//! appears once the strip is at least as tall as its height step (96/122/148/166/192/236/260 pt); below 96 pt
+//! the fader gives way to a compact volume field. The strip is 116 pt wide (4.35 U); a 5 pt colour band runs
+//! down its left edge. All text is 12 pt (Camila's one-size rule, over Suhina's 11/10/9 px).
 //!
-//! A strip edits its channel's `RPRM` params in the song (0 Level, 1 Pan, 2 Mute, 3 Solo) and [`show`] returns each
-//! edit as `(channel, param index, value)`. The app sends it on as
-//! `SetParam { channel, instance_id: 0, index, value }`: instance 0 is the channel strip.
-//! A strip control's press or parameter menu pick is the app's recent control ([`MixerState::touch`]); its menu's
-//! `Unlink from MIDI CC` follows the channel's `CCLK`.
+//! Gestures: the fader and the pan field take the slider laws ([`widgets`]), track-on, `Solo`, `Cue` and Arm
+//! the tap; soloing never clears a strip outside the tapped channel and the channels it sends to
+//! ([`smart_solo`]). The master's toggles row holds the metronome, the A–B crossfader (face-only: Honeydew
+//! has no crossfader model) and `Unsolo All` ([`unsolo_all`]). A tap anywhere else on a strip makes its
+//! channel current ([`MixerState::selected`]). A touch that starts off the controls (or on a toggle, which
+//! takes no drags) scrolls the row by the editors' [`scroller`] law: still within 0.5 U of the touch-down,
+//! then 1:1, a fifth past either end, a fling on release and a spring back from past an end; a short one that
+//! stays calm is a strip tap. The wheel steps a strip per half strip of travel.
 //!
-//! The level in dB (#133, a Honeydew addition): under a tall fader's cap, where its lowest value leaves room
-//! ([`widgets::below_cap`]); and in the name slot while the fader is held, at every height.
+//! A strip edits its channel's `RPRM` params in the song (0 Level, 1 Pan, 2 Mute, 3 Solo) and [`show`]
+//! returns each edit as `(channel, param index, value)`. The app sends it on as
+//! `SetParam { channel, instance_id: 0, index, value }`: instance 0 is the channel strip. A strip control's
+//! press or parameter menu pick is the app's recent control ([`MixerState::touch`]); its menu's
+//! `Unlink from MIDI CC` follows the channel's `CCLK`. Sends edit their level as param `0x2000 + target`
+//! (the header's send law). Cue, Arm and the monitor are the channel file's flags, not params: they are
+//! written straight to the song, with no undo step and — [`show`] returns params only — no song-changed
+//! signal to the host, so a lone flag tap is not marked dirty until the next param edit.
+//!
+//! The level in dB: over the fader in the 12 pt readout ([`CHANNEL_PARAMS`]' Level text, `-inf.` at the
+//! bottom of its law). The meter is peak-only: [`MeterSnapshot`] carries no RMS, so the RMS overlay Suhina
+//! draws cannot be drawn here (that needs an audio-engine change, out of scope).
 //!
 //! The master's live peak in dB (#143, a Honeydew addition): in its name slot while it is over −60 dB, held a second and then
 //! falling at the meters' release ([`Peak`]). The slot turns the record red once the peak goes over 0 dBFS, until a
 //! tap on the master strip off its controls.
 
-use eframe::egui::{Align2, Id, Pos2, Rect, Ui, UiBuilder, Vec2, pos2, vec2};
+use eframe::egui::{Align2, Id, Pos2, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
 use honeydew_audio::device::{ModuleMeter, RELEASE_DB_PER_S};
 
-use crate::icons::draw_icon;
 use crate::metrics::{FontSize, Metrics};
 use crate::midi::links;
-use crate::params::{CHANNEL_PARAMS, Fmt, Sign};
+use crate::params::{CHANNEL_PARAMS, Fmt, Sign, channel_level_db};
 use crate::song::{AutomationTarget, ChannelKind, Song};
 use crate::theme::{DISABLED_ALPHA, RECORD_COLOR, channel_color};
 use crate::ui::UiCtx;
+use crate::ui::clips::{ink_on, mix};
 use crate::ui::ctrl_menu::Touch;
 use crate::ui::fine_tune;
 use crate::ui::layout::{Node, NodeId, Size, layout};
-use crate::ui::main_screen::kind_icon;
-use crate::ui::mini_mixer;
+use crate::ui::mini_mixer::{self, return_sends};
 use crate::ui::scroller::{self, Axis, Scroller, X, Zones};
-use crate::ui::widgets::{self, Button, Control, ParamMenu, Pill};
+use crate::ui::widgets::{self, Button, Control, ParamMenu};
 
-/// Strip width in U, which is also the scroll unit (the wheel's step).
-pub const STRIP_W: f32 = 4.0;
-/// The least room under a fader's cap (U) that shows its level in dB: the 6 pt readout's size.
-const DB_ROOM: f32 = 0.375;
+/// Strip width in U, which is also the scroll unit (the wheel's step): 116 pt at 100% (U = 26.67 pt).
+pub const STRIP_W: f32 = 4.35;
 /// How long the master's peak readout holds a peak (s) before it falls.
 const PEAK_HOLD: f64 = 1.0;
+/// How long a strip meter's peak-hold line holds a peak (s): Suhina's 1.5 s.
+const PEAK_HOLD_STRIP: f64 = 1.5;
+/// The meter's hot threshold, as a fraction of its height: −3 dB lands at 0.783 of
+/// [`mini_mixer::meter`]'s range (the header meter's `HOT`).
+const METER_HOT: f32 = 0.783;
+/// Suhina's height steps (pt, `MUSE-PACK/areas/mixer.md`): the strip height at which each part appears.
+const FADER_AT: f32 = 96.0;
+const PAN_AT: f32 = 122.0;
+const SENDS_AT: f32 = 148.0;
+const NAME_AT: f32 = 166.0;
+const OUTPUT_AT: f32 = 192.0;
+const INPUT_AT: f32 = 236.0;
+const DEVICES_AT: f32 = 260.0;
+/// The parts' heights (pt), and the gap under each.
+const NAME_H: f32 = 16.0;
+const NAME_GAP: f32 = 2.0;
+const OUTPUT_H: f32 = 16.0;
+const OUTPUT_GAP: f32 = 4.0;
+const DEVICE_ROW_H: f32 = 16.0;
+const LEAST_DEVICES_H: f32 = 4.0 * DEVICE_ROW_H;
+const DEVICES_GAP: f32 = 4.0;
+const PAN_H: f32 = 22.0;
+const PAN_GAP: f32 = 4.0;
+const READOUT_H: f32 = 12.0;
+const READOUT_GAP: f32 = 2.0;
+const TOGGLES_H: f32 = 18.0;
+const SENDS_H: f32 = 22.0;
+const SENDS_GAP: f32 = 4.0;
+const COMPACT_H: f32 = 12.0;
+const COMPACT_GAP: f32 = 4.0;
+/// The input block's parts (pt): caption 12, source dropdown 16, monitor 18, 3 pt between them.
+const INPUT_CAPTION_H: f32 = 12.0;
+const INPUT_SOURCE_H: f32 = 16.0;
+const INPUT_MONITOR_H: f32 = 18.0;
+const INPUT_GAP: f32 = 3.0;
+const INPUT_BLOCK_H: f32 = INPUT_CAPTION_H + INPUT_GAP + INPUT_SOURCE_H + INPUT_GAP + INPUT_MONITOR_H;
+const INPUT_GAP_TOGGLES: f32 = 4.0;
+/// The scale's width, the meter's width (two 6 pt bars and a 2 pt gap), and the colour band's width (pt).
+const SCALE_W: f32 = 14.0;
+const METER_W: f32 = 14.0;
+const BAND_W: f32 = 5.0;
+/// The content's left inset (pt): the colour band, and 1 pt clear of it. The name bar spans the full width.
+const CONTENT_INSET: f32 = 6.0;
+/// The fader's least and tallest heights (pt) while the device list shows.
+const LEAST_FADER: f32 = 48.0;
+const TALLEST_FADER_WITH_DEVICES: f32 = 140.0;
+/// The toggle row's gap (pt) between buttons, and the metronome's and `Unsolo All`'s widths (pt) on Main.
+const TOGGLE_GAP: f32 = 2.0;
+const METRONOME_W: f32 = 28.0;
+const UNSOLO_W: f32 = 64.0;
+/// A send field's rail: 1.5 pt tall, 4 pt in from each end, 1.5 pt up from the field's bottom.
+const SEND_RAIL_H: f32 = 1.5;
 
 /// The leaves of a strip. The four controls' ids are their channel param indices.
 const FADER: NodeId = 0;
-const KNOB: NodeId = 1;
+const PAN: NodeId = 1;
 const MUTE: NodeId = 2;
 const SOLO: NodeId = 3;
-/// The bottom cell: the channel icon, filled with the channel colour when the strip is selected.
-const CELL: NodeId = 4;
+/// The flex spacer that holds the toggles at the bottom while the fader is gone (compact height).
 const SPACER: NodeId = 5;
-/// The name slot: the top 0.75 U, the strip's width, shown at every height.
+/// The name slot: the top 16 pt, the strip's width, shown at 166 pt and up.
 const NAME: NodeId = 6;
-/// The master's `Unsolo All`, in the row where the other strips have Mute and `Solo`.
+/// The master's `Unsolo All`, in the toggles row where the other strips have track-on, Solo, Cue, Arm.
 const UNSOLO: NodeId = 7;
+/// The output row ("→" and "Main"), the device list, the dB readout, the fader scale, the meter.
+const OUTPUT: NodeId = 8;
+const DEVICES: NodeId = 9;
+const READOUT: NodeId = 10;
+const SCALE: NodeId = 11;
+const METER: NodeId = 12;
+/// Cue, Arm, the two send fields, the input block's caption, source and monitor, Main's crossfader and
+/// metronome, the compact volume.
+const CUE: NodeId = 13;
+const ARM: NodeId = 14;
+const SEND0: NodeId = 15;
+const SEND1: NodeId = 16;
+const INPUT_CAPTION: NodeId = 17;
+const INPUT_SOURCE: NodeId = 18;
+const MONITOR: NodeId = 19;
+const CROSSFADER: NodeId = 20;
+const METRONOME: NodeId = 21;
+const COMPACT: NodeId = 22;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MixerState {
     /// How far the row is scrolled, in points: 0 ..= the last strip at the right edge, or past either end while a
     /// touch pulls it there and its spring brings it back.
     pub scroll: f32,
-    /// The channel whose bottom cell is filled. A strip tap off its controls selects its channel.
+    /// The channel whose strip was tapped. A strip tap off its controls selects its channel.
     pub selected: Option<usize>,
     /// Wheel travel not yet turned into a step, in points: less than half a strip.
     pub wheel: f32,
@@ -76,6 +154,17 @@ pub struct MixerState {
     scroller: Scroller,
     /// The master's peak readout.
     peak: Peak,
+    /// One meter hold per channel, by channel index: its held peaks and whether it clipped since the last
+    /// tap on its meter. Grown as channels are added; a channel removed keeps its slot.
+    meters: Vec<MeterHold>,
+}
+
+/// A strip meter's held state: the held peak per side, and whether a peak went over 0 dBFS since the last
+/// tap on the meter (which turns its clip light out).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct MeterHold {
+    peak: [Peak; 2],
+    clipped: bool,
 }
 
 /// The master's held peak (#143): its level (linear), when it was taken (s), and whether a peak went over 0 dBFS since
@@ -89,9 +178,9 @@ struct Peak {
 
 impl Peak {
     /// Takes this frame's `peak` at `now` (s) and returns the level to show: the held one, fallen at the meters'
-    /// release once [`PEAK_HOLD`] is over, unless `peak` is louder.
-    fn update(&mut self, peak: f32, now: f64) -> f32 {
-        let fall = (now - self.at - PEAK_HOLD).max(0.0) as f32;
+    /// release once `hold` (s) is over, unless `peak` is louder.
+    fn update(&mut self, peak: f32, now: f64, hold: f64) -> f32 {
+        let fall = (now - self.at - hold).max(0.0) as f32;
         let shown = self.level * 10f32.powf(-RELEASE_DB_PER_S / 20.0 * fall);
         self.clipped |= peak > 1.0;
         if peak < shown {
@@ -102,55 +191,210 @@ impl Peak {
     }
 }
 
-/// A strip `h` U tall: the 0.75 U name slot, fader (60 % wide, flex), pan knob (80 % wide, 2 U), the mute/solo row
-/// (1.75 U), the bottom cell (1.5 U), each hidden at or below its height threshold; a flex spacer stands in for the
-/// fader. The master's mute/solo row holds `Unsolo All` instead (1.25 U tall, 0.75 U side margins), so that its fader
-/// and knob line up with the others'.
-fn strip_tree(h: f32, master: bool) -> Node {
-    Node::vstack([
-        Node::leaf(NAME).h(Size::U(0.75)),
-        Node::leaf(FADER).w(Size::Percent(60.0)).visible(h > 4.0),
-        Node::leaf(SPACER).visible(h <= 4.0),
-        Node::leaf(KNOB)
-            .w(Size::Percent(80.0))
-            .h(Size::U(2.0))
-            .visible(h > 7.5),
-        Node::hstack([
-            Node::leaf(MUTE).visible(!master),
-            Node::leaf(SOLO).visible(!master),
-            Node::leaf(UNSOLO)
-                .visible(master)
-                .margins(0.25, 0.75, 0.25, 0.75),
-        ])
-        .h(Size::U(1.75))
-        .visible(h > 10.5),
-        Node::leaf(CELL).h(Size::U(1.5)).visible(h > 2.25),
-    ])
+/// A strip `h_pt` points tall, at `u_pt` points per U: the name bar (16 pt, full width, handled by
+/// [`place_strip`]) over the content — output, device list, pan field, readout, the fader row (scale, fader,
+/// meter), the input block, the toggles row, the sends row — each hidden below its height step; below 96 pt
+/// a compact volume field and a spacer hold the toggles at the bottom. The fader is the flex row: it takes
+/// what the fixed parts leave, at least 48 pt, and while the device list shows at most 140 pt, the list
+/// taking the rest (at least four 16 pt rows where the height allows; under that the list hides and the fader
+/// takes its room). The master's toggles row holds the metronome, the crossfader and `Unsolo All` instead.
+fn strip_tree(h_pt: f32, u_pt: f32, master: bool, armable: bool, reserve_input: bool) -> Node {
+    let u = |pt: f32| Size::U(pt / u_pt);
+    let gap = |pt: f32| pt / u_pt;
+    let show_fader = h_pt >= FADER_AT;
+    let show_pan = h_pt >= PAN_AT;
+    let show_sends = h_pt >= SENDS_AT;
+    let show_output = h_pt >= OUTPUT_AT;
+    let show_input = reserve_input && h_pt >= INPUT_AT;
+    let show_devices = h_pt >= DEVICES_AT;
+    // The fixed heights below the name, without the fader and the device list.
+    let mut fixed = 0.0;
+    if show_output {
+        fixed += OUTPUT_H + OUTPUT_GAP;
+    }
+    if show_pan {
+        fixed += PAN_H + PAN_GAP;
+    }
+    if show_fader {
+        fixed += READOUT_H + READOUT_GAP;
+    }
+    if show_input {
+        fixed += INPUT_BLOCK_H + INPUT_GAP_TOGGLES;
+    }
+    fixed += TOGGLES_H;
+    if show_sends {
+        fixed += SENDS_GAP + SENDS_H;
+    }
+    let content_h = h_pt - if h_pt >= NAME_AT { NAME_H + NAME_GAP } else { 0.0 };
+    let rest = (content_h - fixed).max(0.0);
+    // The fader's height and the list's, where the list shows: the list's gap under it is part of the
+    // room the two share.
+    let (fader_h, devices_h) = if show_devices {
+        let both = rest - DEVICES_GAP;
+        let fader = (both - LEAST_DEVICES_H).clamp(LEAST_FADER, TALLEST_FADER_WITH_DEVICES);
+        let list = both - fader;
+        if list >= DEVICE_ROW_H {
+            (fader, list)
+        } else {
+            // Too low for even one device row (an audio strip at 260 pt): the fader takes the room.
+            (rest, 0.0)
+        }
+    } else {
+        (rest, 0.0)
+    };
+    // The fader's height is the flex row's share: `rest` less the list, which is `fader_h` by construction.
+    let _ = fader_h;
+    let mut rows: Vec<Node> = Vec::new();
+    if show_output {
+        rows.push(Node::leaf(OUTPUT).h(u(OUTPUT_H)).margins(0.0, 0.0, gap(OUTPUT_GAP), 0.0));
+    }
+    if devices_h > 0.0 {
+        rows.push(Node::leaf(DEVICES).h(u(devices_h)).margins(0.0, 0.0, gap(DEVICES_GAP), 0.0));
+    }
+    if show_pan {
+        rows.push(Node::leaf(PAN).h(u(PAN_H)).margins(0.0, 0.0, gap(PAN_GAP), 0.0));
+    }
+    if show_fader {
+        rows.push(Node::leaf(READOUT).h(u(READOUT_H)).margins(0.0, 0.0, gap(READOUT_GAP), 0.0));
+        rows.push(Node::hstack([
+            Node::leaf(SCALE).w(u(SCALE_W)),
+            Node::leaf(FADER),
+            Node::leaf(METER).w(u(METER_W)),
+        ]));
+    } else {
+        rows.push(Node::leaf(COMPACT).h(u(COMPACT_H)).margins(0.0, 0.0, gap(COMPACT_GAP), 0.0));
+        rows.push(Node::leaf(SPACER));
+    }
+    if show_input {
+        rows.push(
+            Node::vstack([
+                Node::leaf(INPUT_CAPTION)
+                    .h(u(INPUT_CAPTION_H))
+                    .margins(0.0, 0.0, gap(INPUT_GAP), 0.0),
+                Node::leaf(INPUT_SOURCE)
+                    .h(u(INPUT_SOURCE_H))
+                    .margins(0.0, 0.0, gap(INPUT_GAP), 0.0),
+                Node::leaf(INPUT_MONITOR).h(u(INPUT_MONITOR_H)),
+            ])
+            .h(u(INPUT_BLOCK_H))
+            .margins(0.0, 0.0, gap(INPUT_GAP_TOGGLES), 0.0),
+        );
+    }
+    // The toggles row is 18 pt; the sends row 22 pt, 4 pt under it.
+    if master {
+        rows.push(
+            Node::hstack([
+                Node::leaf(METRONOME).w(u(METRONOME_W)),
+                Node::leaf(CROSSFADER).ml(gap(TOGGLE_GAP)),
+                Node::leaf(UNSOLO).w(u(UNSOLO_W)).ml(gap(TOGGLE_GAP)),
+            ])
+            .h(u(TOGGLES_H)),
+        );
+    } else {
+        // Solo, Cue and Arm take a fifth each on an armable track (a quarter each without Arm) and
+        // track-on the rest, 2 pt apart.
+        let share = if armable { 20.0 } else { 25.0 };
+        let mut toggles = vec![
+            Node::leaf(MUTE),
+            Node::leaf(SOLO).w(Size::Percent(share)).ml(gap(TOGGLE_GAP)),
+            Node::leaf(CUE).w(Size::Percent(share)).ml(gap(TOGGLE_GAP)),
+        ];
+        if armable {
+            toggles.push(Node::leaf(ARM).w(Size::Percent(share)).ml(gap(TOGGLE_GAP)));
+        }
+        rows.push(Node::hstack(toggles).h(u(TOGGLES_H)));
+    }
+    if show_sends {
+        rows.push(
+            Node::hstack([
+                Node::leaf(SEND0),
+                Node::leaf(SEND1).ml(gap(SENDS_GAP)),
+            ])
+            .h(u(SENDS_H))
+            .margins(gap(SENDS_GAP), 0.0, 0.0, 0.0),
+        );
+    }
+    Node::vstack(rows)
 }
 
-/// The strip's level meters beside its `fader` rect's cap: two bars 3t wide with a 1t gap, the left peak first, from
-/// 1t right of the cap, over the fader's track (so that the meter law's 0…1 runs along it), each filled from the
-/// track's bottom up by its meter value ([`mini_mixer::meter`]). Empty bars are left out. Wider than the
-/// track headers' two t-wide bars ([`mini_mixer::vertical_meters`]), which read too thin on a phone in the mixer
-/// (#41).
-fn strip_meters(fader: Rect, peaks: [f32; 2], m: &Metrics) -> Vec<Rect> {
-    let (t, track) = (m.t(), widgets::fader_track(fader, m));
-    let left = track.center().x + m.u(widgets::FADER_CAP_W / 2.0) + t;
-    (peaks.into_iter().enumerate())
-        .filter(|&(_, p)| mini_mixer::meter(p) > 0.0)
-        .map(|(i, p)| {
-            let x = left + 4.0 * t * i as f32;
-            let top = track.bottom() - track.height() * mini_mixer::meter(p);
-            Rect::from_x_y_ranges(x..=x + 3.0 * t, top..=track.bottom())
-        })
-        .collect()
-}
-
-/// The rects (device pixels) of the parts a strip in `rect_px` shows, in drawing order, spacers left out.
-fn place_strip(rect_px: Rect, u_px: f32, master: bool) -> Vec<(NodeId, Rect)> {
-    let mut placed = layout(&strip_tree(rect_px.height() / u_px, master), rect_px, u_px);
-    placed.retain(|(id, _)| *id != SPACER);
+/// The rects (points) of the parts a strip in `rect` shows, in drawing order, spacers left out. The name bar
+/// spans the strip's full width; the rest sits past the colour band.
+fn place_strip(
+    rect: Rect,
+    u_px: f32,
+    u_pt: f32,
+    master: bool,
+    armable: bool,
+    reserve_input: bool,
+) -> Vec<(NodeId, Rect)> {
+    let ppp = u_px / u_pt;
+    let name = rect.height() >= NAME_AT;
+    let name_part = if name { NAME_H + NAME_GAP } else { 0.0 };
+    let content = Rect::from_min_size(
+        pos2(rect.left() + CONTENT_INSET, rect.top() + name_part),
+        vec2(
+            (rect.width() - CONTENT_INSET).max(0.0),
+            (rect.height() - name_part).max(0.0),
+        ),
+    );
+    let mut placed: Vec<(NodeId, Rect)> = layout(
+        &strip_tree(rect.height(), u_pt, master, armable, reserve_input),
+        content * ppp,
+        u_px,
+    )
+    .into_iter()
+    .filter(|(id, _)| *id != SPACER)
+    .map(|(id, r)| (id, r / ppp))
+    .collect();
+    if name {
+        placed.insert(
+            0,
+            (
+                NAME,
+                Rect::from_min_size(rect.min, vec2(rect.width(), NAME_H)),
+            ),
+        );
+    }
     placed
+}
+
+/// A strip's name for the name bar and the output row: its name, or the kind's fallback.
+fn display_name(name: &str, kind: ChannelKind) -> &str {
+    match (name, kind) {
+        ("", ChannelKind::Master) => "MASTER",
+        ("", ChannelKind::EffectTrack) => "AUX",
+        ("", _) => "CHANNEL",
+        (name, _) => name,
+    }
+}
+
+/// The track-on label: the return's letter on a send channel, else the track's number (1-based, in mixer order).
+fn track_label(song: &Song, channel: usize) -> String {
+    let ch = &song.channels[channel];
+    if ch.kind == ChannelKind::EffectTrack {
+        display_name(&ch.name, ch.kind)
+            .chars()
+            .next()
+            .unwrap_or('?')
+            .to_string()
+    } else {
+        (channel + 1).to_string()
+    }
+}
+
+/// The output row's name: the bus channel's name, or "Main" (the bus is −1, or the channel is gone).
+/// Face-only: the row shows it, picking another output is not wired.
+fn output_name(song: &Song, channel: usize) -> String {
+    let bus = song.channels[channel].output_bus;
+    if bus == -1 {
+        return "Main".to_owned();
+    }
+    song.channels
+        .iter()
+        .find(|c| c.id == bus)
+        .map_or("Main".to_owned(), |c| {
+            display_name(&c.name, c.kind).to_owned()
+        })
 }
 
 /// Scrolls the row by the touches over `rect` that no strip control takes ([`scroller`]: the toggles take only taps,
@@ -198,6 +442,7 @@ fn scroll_row(ui: &Ui, state: &mut MixerState, rect: Rect, content: f32, u: f32)
 
 /// Draws the mixer in `rect`, each strip with its channel strip's `meters` (instance 0) while the audio runs, and returns
 /// the channel params the user changed this frame, already written to `song`, as `(channel, param index, new value)`.
+/// Sends report as param `0x2000 + target channel id`, like the header's send fields.
 pub fn show(
     ui: &mut Ui,
     cx: &UiCtx,
@@ -207,7 +452,7 @@ pub fn show(
     meters: Option<&[ModuleMeter]>,
 ) -> Vec<(usize, i32, f32)> {
     let (m, colors) = (cx.m, &cx.theme.colors);
-    let (unit, ppp) = (m.u(STRIP_W), m.ppp());
+    let unit = m.u(STRIP_W);
     // Before the strips' controls: the row gets the touches that start between them, and the drags of the toggles.
     let base = ui.id().with("mixer");
     let content = song.channels.len() as f32 * unit;
@@ -215,7 +460,7 @@ pub fn show(
     let soloed = any_soloed(song);
     let mut unsolo = false;
     let [left, right] = mini_mixer::meter_peaks(meters, 0);
-    let peak = state.peak.update(left.max(right), ui.input(|i| i.time));
+    let peak = state.peak.update(left.max(right), ui.input(|i| i.time), PEAK_HOLD);
     // Over −60 dB, where the meters' law starts; it falls to there even with no more input to repaint for.
     let peak = (mini_mixer::meter(peak) > 0.0).then(|| {
         ui.ctx().request_repaint();
@@ -223,6 +468,14 @@ pub fn show(
             .sign(Sign::Positive)
             .apply(f64::from(20.0 * peak.log10()))
     });
+    // While any strip shows the input block, every strip keeps its room, so the controls stay in line.
+    let reserve_input = song
+        .channels
+        .iter()
+        .any(|c| c.kind == ChannelKind::AudioRecord);
+    if state.meters.len() < song.channels.len() {
+        state.meters.resize_with(song.channels.len(), MeterHold::default);
+    }
 
     ui.painter()
         .rect_filled(rect, 0.0, colors.module_fill.to_color32());
@@ -231,125 +484,591 @@ pub fn show(
     let mut changes = Vec::new();
     // In rack order, which a playlist move leaves alone: the file order is the mixer's.
     for (p, i) in song.rack_order().into_iter().enumerate() {
-        let channel = &mut song.channels[i];
         let left = rect.left() + p as f32 * unit - state.scroll;
         if left >= rect.right() || left + unit <= rect.left() {
             continue;
         }
         let strip = Rect::from_min_size(pos2(left, rect.top()), vec2(unit, rect.height()));
-        let color = channel_color(channel.hue, cx.theme).to_color32();
-        let icon = kind_icon(channel.kind);
-        let master = channel.kind == ChannelKind::Master;
-        let name = channel.name.as_str();
+        let channel_rgba = channel_color(song.channels[i].hue, cx.theme);
+        let color = channel_rgba.to_color32();
+        let master = song.channels[i].kind == ChannelKind::Master;
+        let armable = song.channels[i].kind.plays_notes()
+            || song.channels[i].kind == ChannelKind::AudioRecord;
+        let audio = song.channels[i].kind == ChannelKind::AudioRecord;
+        let track_no = track_label(song, i);
+        let out_name = output_name(song, i);
+        // The sends to returns, with the return's letter and its file id: (letter, target id, send index).
+        let send_info: Vec<(char, i32, usize)> = return_sends(song, i)
+            .into_iter()
+            .map(|(send_i, target)| {
+                let name = display_name(
+                    &song.channels[target].name,
+                    song.channels[target].kind,
+                );
+                (
+                    name.chars().next().unwrap_or('?'),
+                    song.channels[target].id,
+                    send_i,
+                )
+            })
+            .collect();
+        let peaks = mini_mixer::meter_peaks(meters, i);
+        let channel = &mut song.channels[i];
+        let name = display_name(&channel.name, channel.kind);
+        let muted = channel.params.0[2] > 0.5;
         let links = links::links(&channel.file.cc_links);
         let params = &mut channel.params.0;
-        let placed = place_strip(strip * ppp, m.u_px(), master);
-        // A tap on the strip that no control is under (the four controls' ids are 0 ..= 3).
+        let file = &mut channel.file;
+        let placed = place_strip(strip, m.u_px(), m.u(1.0), master, armable, reserve_input);
+        // The colour band down the strip's left edge: Suhina's `color_picker::fill` — the raw
+        // track colour, 55 % of it over `control.background` while muted.
+        ui.painter().rect_filled(
+            Rect::from_x_y_ranges(strip.left()..=strip.left() + BAND_W, strip.y_range()),
+            0.0,
+            if muted {
+                mix(colors.control_fill, channel_rgba, 0.55).to_color32()
+            } else {
+                color
+            },
+        );
+        // A tap on the strip that no control is under: track-on, Solo, Cue, Arm, the fader, the pan field,
+        // the compact volume, the sends, the monitor and the device list take their own taps; the meter's
+        // tap clears its clip light as well as selecting.
         if let Some(p) = tap
             && strip.contains(p)
-            && !(placed.iter())
-                .any(|&(leaf, r)| (leaf <= SOLO || leaf == UNSOLO) && (r / ppp).contains(p))
+            && !(placed.iter()).any(|&(leaf, r)| {
+                matches!(
+                    leaf,
+                    FADER | PAN | MUTE | SOLO | CUE | ARM | UNSOLO | SEND0 | SEND1 | MONITOR | COMPACT
+                        | DEVICES
+                ) && r.contains(p)
+            })
         {
             state.selected = Some(i);
             state.peak.clipped &= !master;
         }
+        let mut fader_rect = Rect::NOTHING;
+        let mut reported: Option<(i32, f32)> = None;
         for (leaf, r) in placed {
-            let (id, r) = (base.with((i, leaf)), r / ppp);
+            let (id, r) = (base.with((i, leaf)), r);
             // Each control is bound to its strip's channel param `leaf` (instance 0).
             let control = |label, default| Control {
                 menu: ParamMenu::bound(links::has(&links, 0, leaf as i32)),
                 fine_tune: fine_tune::channel_param(leaf as i32),
                 ..Control::new(id, r, label, color, default)
             };
-            let none = |_| String::new();
-            let changed = match leaf {
-                // In the channel colour, truncated keeping 5 tail characters; the level while the fader is held, else
-                // the master's peak. Red on the master after an over.
+            match leaf {
+                // The name bar: the track colour at 82% over the panel, the muted grey while off, in
+                // the ink that reads on it, 12 pt left, 4 pt in, truncated keeping 5 tail characters;
+                // the level while the fader is held, else the master's peak. Red on the master after an over.
                 NAME => {
                     let fader = ui.ctx().read_response(base.with((i, FADER)));
                     let level = CHANNEL_PARAMS[0].display_text(params[0]);
                     let held = fader.is_some_and(|f| f.is_pointer_button_down_on());
-                    let font = m.font_id(FontSize::Pt10);
                     let text = match &peak {
                         _ if held => level.as_str(),
                         Some(peak) if master => peak,
                         _ => name,
                     };
+                    // Suhina's `color_picker::fill`: the raw track colour while on, 55 % of it
+                    // over `control.background` while muted — not the Arrangement header's
+                    // 82 % tint.
+                    let fill = if master && state.peak.clipped {
+                        RECORD_COLOR
+                    } else if muted {
+                        mix(colors.control_fill, channel_rgba, 0.55)
+                    } else {
+                        channel_rgba
+                    };
+                    ui.painter().rect_filled(r, 0.0, fill.to_color32());
                     let ink = if master && state.peak.clipped {
-                        ui.painter().rect_filled(r, 0.0, RECORD_COLOR.to_color32());
                         colors.background.to_color32()
                     } else {
-                        color
+                        ink_on(fill, cx.theme).to_color32()
                     };
-                    widgets::truncated(ui.painter(), r, Align2::CENTER_CENTER, text, font, ink, 5);
-                    false
+                    widgets::truncated(
+                        ui.painter(),
+                        r.shrink2(vec2(4.0, 0.0)),
+                        Align2::LEFT_CENTER,
+                        text,
+                        m.font_id(FontSize::Pt12),
+                        ink,
+                        5,
+                    );
                 }
+                // Face-only: "→" and the output's name. Picking another output is not wired.
+                OUTPUT => {
+                    let font = m.font_id(FontSize::Pt12);
+                    ui.painter().text(
+                        pos2(r.left() + 4.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        "→",
+                        font.clone(),
+                        colors.text_hint.to_color32(),
+                    );
+                    widgets::truncated(
+                        ui.painter(),
+                        r.with_min_x(r.left() + 16.0),
+                        Align2::LEFT_CENTER,
+                        &out_name,
+                        font,
+                        colors.text.to_color32(),
+                        5,
+                    );
+                }
+                // One 16 pt row per device in chain order, clipped where the list ends; "No devices"
+                // when the chain is empty. A click selects the track (picking the device itself is
+                // face-only: Honeydew has no strip device selection to wire it to).
+                DEVICES => {
+                    let clip = r.intersect(ui.clip_rect());
+                    let painter = ui.painter().with_clip_rect(clip);
+                    let modules = &channel.rack.modules;
+                    if modules.is_empty() {
+                        widgets::truncated(
+                            &painter,
+                            r.shrink2(vec2(4.0, 0.0)),
+                            Align2::LEFT_CENTER,
+                            "No devices",
+                            m.font_id(FontSize::Pt12),
+                            colors.text_hint.to_color32(),
+                            5,
+                        );
+                    }
+                    for (idx, module) in modules.iter().enumerate() {
+                        let row = Rect::from_min_size(
+                            pos2(r.left(), r.top() + idx as f32 * DEVICE_ROW_H),
+                            vec2(r.width(), DEVICE_ROW_H),
+                        );
+                        if !row.intersects(clip) {
+                            continue;
+                        }
+                        if row.top() >= r.bottom() {
+                            break;
+                        }
+                        let response = ui.interact(
+                            row.intersect(clip),
+                            base.with((i, DEVICES, idx)),
+                            Sense::click(),
+                        );
+                        if response.clicked() {
+                            state.selected = Some(i);
+                        }
+                        let enabled =
+                            module.params.first().copied().unwrap_or(1.0) > 0.5;
+                        let ink = if enabled {
+                            colors.text.to_color32()
+                        } else {
+                            colors.text_hint.to_color32()
+                        };
+                        let font = m.font_id(FontSize::Pt12);
+                        widgets::truncated(
+                            &painter,
+                            row.shrink2(vec2(4.0, 0.0)),
+                            Align2::LEFT_CENTER,
+                            module.title(),
+                            font,
+                            ink,
+                            5,
+                        );
+                        if module.file.plugin.is_some() {
+                            painter.text(
+                                row.shrink2(vec2(4.0, 0.0)).right_center(),
+                                Align2::RIGHT_CENTER,
+                                "plug-in",
+                                m.font_id(FontSize::Pt12),
+                                colors.text_hint.to_color32(),
+                            );
+                        }
+                    }
+                }
+                // Suhina's pan field, as the header's: a flat field with centre ticks and a thin bar
+                // along its bottom, the value centred on it. The drag law is the slider's, as before.
+                PAN => {
+                    let c = control("", 0.5);
+                    let pan = |v| CHANNEL_PARAMS[1].display_text(v);
+                    if widgets::h_slider(&mut ui, cx, &c, &mut params[1], pan).changed() {
+                        reported = Some((PAN as i32, params[1]));
+                    }
+                }
+                // The dB readout over the fader, 12 pt centred: the Level text (`-inf.` at the bottom
+                // of its law; the law's floor is −60 dB, so Suhina's "below −70 dB" never reads).
+                READOUT => {
+                    let text = CHANNEL_PARAMS[0].display_text(params[0]);
+                    ui.painter().text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        text,
+                        m.font_id(FontSize::Pt12),
+                        colors.text.to_color32(),
+                    );
+                }
+                // The scale beside the fader is drawn by Worker's A helper, over the fader's track.
+                SCALE => {}
                 // Reset to 0.85312, unity, not the 0.8531 a new channel stores.
                 FADER => {
+                    fader_rect = r;
                     let c = control("", widgets::UNITY);
                     let level = |v| CHANNEL_PARAMS[0].display_text(v);
-                    let changed = widgets::fader(&mut ui, cx, &c, &mut params[0], level).changed();
-                    for bar in strip_meters(r, mini_mixer::meter_peaks(meters, i), m) {
-                        ui.painter().rect_filled(bar, 0.0, color);
+                    if widgets::fader(&mut ui, cx, &c, &mut params[0], level).changed() {
+                        reported = Some((FADER as i32, params[0]));
                     }
-                    let room = widgets::below_cap(r, m);
-                    if room.height() >= m.u(DB_ROOM) {
-                        let text = CHANNEL_PARAMS[0].display_text(params[0]);
-                        let font = m.font_id(FontSize::Pt6);
-                        let at = room.center();
-                        ui.painter()
-                            .text(at, Align2::CENTER_CENTER, text, font, color);
-                    }
-                    changed
+                    widgets::fader_scale(&mut ui, cx, widgets::fader_track(r, m));
                 }
-                // Honeydew change (#171): no text on the ring, the pan in the drag bubble.
-                KNOB => {
-                    let c = Control {
-                        ring_text: false,
-                        ..control("", 0.5)
+                // Two 6 pt bars with a 2 pt gap over the fader's track, green below −3 dB and gold
+                // above it, the held peak a 1 px line for 1.5 s, a 3 px clip light on top that a click
+                // turns out. Peak-only: MeterSnapshot carries no RMS, so Suhina's full-strength RMS
+                // overlay over the 45% peak cannot be drawn (needs an audio-engine change).
+                METER => {
+                    let now = ui.input(|i| i.time);
+                    let hold = &mut state.meters[i];
+                    let mut held = [0.0f32; 2];
+                    for (s, p) in peaks.into_iter().enumerate() {
+                        held[s] = hold.peak[s].update(p, now, PEAK_HOLD_STRIP);
+                    }
+                    if peaks.iter().any(|&p| p > 1.0) {
+                        hold.clipped = true;
+                    }
+                    let response = ui.interact(r, id, Sense::click());
+                    if response.clicked() {
+                        hold.clipped = false;
+                    }
+                    let clipped = hold.clipped;
+                    let painter = ui.painter();
+                    let track = widgets::fader_track(fader_rect, m);
+                    let light = Rect::from_min_size(
+                        pos2(r.left(), r.top()),
+                        vec2(r.width(), 3.0),
+                    );
+                    painter.rect_filled(
+                        light,
+                        0.0,
+                        if clipped {
+                            RECORD_COLOR.to_color32()
+                        } else {
+                            colors.control_fill.to_color32()
+                        },
+                    );
+                    let bars = Rect::from_min_max(
+                        pos2(r.left(), track.top().max(light.bottom() + 1.0)),
+                        pos2(r.right(), track.bottom()),
+                    );
+                    for (s, p) in peaks.into_iter().enumerate() {
+                        let x = bars.left() + s as f32 * 8.0;
+                        let fill = mini_mixer::meter(p);
+                        let green = fill.min(METER_HOT) * bars.height();
+                        let gold = (fill - METER_HOT).max(0.0) * bars.height();
+                        if green > 0.0 {
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    pos2(x, bars.bottom() - green),
+                                    vec2(6.0, green),
+                                ),
+                                0.0,
+                                colors.meter_normal.to_color32(),
+                            );
+                        }
+                        if gold > 0.0 {
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    pos2(x, bars.bottom() - green - gold),
+                                    vec2(6.0, gold),
+                                ),
+                                0.0,
+                                colors.meter_hot.to_color32(),
+                            );
+                        }
+                        let held_fill = mini_mixer::meter(held[s]);
+                        if held_fill > 0.0 {
+                            let y = bars.bottom() - held_fill * bars.height();
+                            let ink = if held_fill > METER_HOT {
+                                colors.meter_hot
+                            } else {
+                                colors.meter_normal
+                            };
+                            painter.rect_filled(
+                                Rect::from_min_size(pos2(x, y), vec2(6.0, 1.0)),
+                                0.0,
+                                ink.to_color32(),
+                            );
+                        }
+                    }
+                    if peaks
+                        .iter()
+                        .chain(held.iter())
+                        .any(|&p| mini_mixer::meter(p) > 0.0)
+                    {
+                        ui.ctx().request_repaint();
+                    }
+                }
+                // The compact volume, below 96 pt: the level field with its value on it, dragged as a
+                // slider on the fader curve, as the header's level field. Bound to Level (param 0).
+                COMPACT => {
+                    let mut c = Control {
+                        menu: ParamMenu::bound(links::has(&links, 0, FADER as i32)),
+                        fine_tune: true,
+                        ..Control::new(id, r, "", color, widgets::UNITY)
                     };
-                    let pan = |v| CHANNEL_PARAMS[1].display_text(v);
-                    widgets::knob(&mut ui, cx, &c, &mut params[1], pan).changed()
+                    c.fill_map = Some(|v| {
+                        widgets::volume_position(f64::from(channel_level_db(v)))
+                    });
+                    let level = |v| CHANNEL_PARAMS[0].display_text(v);
+                    if widgets::h_slider(&mut ui, cx, &c, &mut params[0], level).changed() {
+                        reported = Some((FADER as i32, params[0]));
+                    }
                 }
-                // Dot up = not muted: the inverted pill, bound to the Mute param itself.
+                // Suhina's track-on toggle: the track's number (a return's letter), lit in
+                // `control_selected` while the track is on, dimmed while muted. It is the mute, param 2.
                 MUTE => {
-                    let inverted = Pill {
-                        inverted: true,
-                        ..Pill::default()
+                    let on = params[2] < 0.5;
+                    let menu = ParamMenu::bound(links::has(&links, 0, MUTE as i32));
+                    let b = Button {
+                        font: FontSize::Pt12,
+                        fill_on: colors.control_selected.to_color32(),
+                        fill_off: colors.control_fill.to_color32(),
+                        text_on: colors.background.to_color32(),
+                        text_off: Some(
+                            mix(colors.text, colors.background, 0.5).to_color32(),
+                        ),
+                        menu,
+                        ..Button::new(id, r, &track_no, false, colors)
                     };
-                    let c = control("", 0.0);
-                    widgets::pill_toggle(&mut ui, cx, &c, inverted, &mut params[2], none).changed()
+                    if widgets::button(&mut ui, cx, &b, on).clicked() {
+                        params[2] = if on { 1.0 } else { 0.0 };
+                        reported = Some((MUTE as i32, params[2]));
+                    }
                 }
-                // The mixer's Solo is a text toggle; like every other label it is 12 pt
-                // (Camila's one-size rule), not the 8 pt the default `Control` gives it.
+                // The mixer's Solo is a text toggle, "S", 12 pt (Camila's one-size rule). Note: a text
+                // toggle has no fill, so the on state is lit text rather than Suhina's accent fill.
                 SOLO => {
-                    let c = Control { label_font: FontSize::Pt12, ..control("Solo", 0.0) };
-                    widgets::text_toggle(&mut ui, cx, &c, &mut params[3]).changed()
+                    let c = Control {
+                        label_font: FontSize::Pt12,
+                        ..control("S", 0.0)
+                    };
+                    if widgets::text_toggle(&mut ui, cx, &c, &mut params[3]).changed() {
+                        reported = Some((SOLO as i32, params[3]));
+                    }
+                }
+                // Cue: the text "C", 12 pt, lit in `control_selected` while cueing. A file flag, not a
+                // param: written straight to the song (see the module docs).
+                CUE => {
+                    let cued = file.cue;
+                    let response = ui.interact(r, id, Sense::click());
+                    let (fill, ink) = if cued {
+                        (colors.control_selected, colors.background)
+                    } else if response.hovered() {
+                        (colors.menu_fill, colors.text_secondary)
+                    } else {
+                        (colors.control_fill, colors.text_secondary)
+                    };
+                    ui.painter().rect_filled(r, 0.0, fill.to_color32());
+                    ui.painter().text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        "C",
+                        m.font_id(FontSize::Pt12),
+                        ink.to_color32(),
+                    );
+                    if response.clicked() {
+                        file.cue = !cued;
+                    }
+                }
+                // Arm: Suhina's ring with a dot, lit in the recording colours while armed. Only on an
+                // armable track; the leaf is not placed otherwise.
+                ARM => {
+                    let armed = file.record_armed;
+                    let response = ui.interact(r, id, Sense::click());
+                    let (fill, ring_ink) = if armed {
+                        (colors.recording_background, colors.recording)
+                    } else if response.hovered() {
+                        (colors.menu_fill, colors.text_secondary)
+                    } else {
+                        (colors.control_fill, colors.text_secondary)
+                    };
+                    ui.painter().rect_filled(r, 0.0, fill.to_color32());
+                    let radius = (r.width().min(r.height()) * 0.22).clamp(2.5, 4.0);
+                    let center = r.center();
+                    ui.painter().circle_stroke(
+                        center,
+                        radius,
+                        Stroke::new(1.2, ring_ink.to_color32()),
+                    );
+                    if armed {
+                        ui.painter()
+                            .circle_filled(center, radius, colors.recording.to_color32());
+                    }
+                    if response.clicked() {
+                        file.record_armed = !armed;
+                    }
+                }
+                // A send field to a return: the return's letter and the level in dB over a small rail
+                // along the bottom, as the header's send tile. The drag law is the header's (the level
+                // is param `0x2000 + target`). No return sends: "A −inf / B −inf", face-only.
+                SEND0 | SEND1 => {
+                    let idx = if leaf == SEND0 { 0 } else { 1 };
+                    match send_info.get(idx) {
+                        Some(&(letter, target_id, send_i)) => {
+                            let menu = ParamMenu::bound(links::has(
+                                &links,
+                                0,
+                                0x2000 + target_id,
+                            ));
+                            let display = |v| CHANNEL_PARAMS[0].display_text(v);
+                            let c = Control {
+                                menu,
+                                ..Control::new(id, r, "", color, 0.8531)
+                            };
+                            let send = &mut file.sends[send_i];
+                            let changed = widgets::h_slider(
+                                &mut ui,
+                                cx,
+                                &c,
+                                &mut send.level,
+                                display,
+                            )
+                            .changed();
+                            let level = send.level;
+                            send_face(
+                                ui.painter(),
+                                r,
+                                letter,
+                                level,
+                                colors,
+                                cx.theme,
+                                m,
+                            );
+                            if changed {
+                                reported = Some((0x2000 + target_id, level));
+                            }
+                        }
+                        None => {
+                            let letter = if idx == 0 { 'A' } else { 'B' };
+                            send_face(
+                                ui.painter(),
+                                r,
+                                letter,
+                                0.0,
+                                colors,
+                                cx.theme,
+                                m,
+                            );
+                        }
+                    }
+                }
+                // The input block's caption. On a non-audio strip the block keeps its room, empty.
+                INPUT_CAPTION => {
+                    if audio {
+                        ui.painter().text(
+                            r.shrink2(vec2(4.0, 0.0)).left_center(),
+                            Align2::LEFT_CENTER,
+                            "Audio From",
+                            m.font_id(FontSize::Pt12),
+                            colors.text_hint.to_color32(),
+                        );
+                    }
+                }
+                // The input source dropdown, face-only: Honeydew has no audio-input model to pick from.
+                INPUT_SOURCE => {
+                    if audio {
+                        ui.painter().rect_filled(r, 0.0, colors.control_fill.to_color32());
+                        ui.painter().text(
+                            r.shrink2(vec2(4.0, 0.0)).left_center(),
+                            Align2::LEFT_CENTER,
+                            "—",
+                            m.font_id(FontSize::Pt12),
+                            colors.text.to_color32(),
+                        );
+                    }
+                }
+                // The monitor, On/Off: Honeydew's monitoring is a flag, where Suhina's is In/Auto/Off.
+                MONITOR => {
+                    if audio {
+                        let on = file.input_monitoring;
+                        let response = ui.interact(r, id, Sense::click());
+                        let (fill, ink) = if on {
+                            (colors.control_active, colors.text)
+                        } else if response.hovered() {
+                            (colors.menu_fill, colors.text_secondary)
+                        } else {
+                            (colors.control_fill, colors.text_secondary)
+                        };
+                        ui.painter().rect_filled(r, 0.0, fill.to_color32());
+                        ui.painter().text(
+                            r.center(),
+                            Align2::CENTER_CENTER,
+                            if on { "On" } else { "Off" },
+                            m.font_id(FontSize::Pt12),
+                            ink.to_color32(),
+                        );
+                        if response.clicked() {
+                            file.input_monitoring = !on;
+                        }
+                    }
+                }
+                // Main's A–B crossfader, face-only: Honeydew has no crossfader model.
+                CROSSFADER => {
+                    let painter = ui.painter();
+                    painter.rect_filled(r, 0.0, colors.control_fill.to_color32());
+                    let font = m.font_id(FontSize::Pt12);
+                    painter.text(
+                        pos2(r.left() + 4.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        "A",
+                        font.clone(),
+                        colors.text_hint.to_color32(),
+                    );
+                    painter.text(
+                        pos2(r.right() - 4.0, r.center().y),
+                        Align2::RIGHT_CENTER,
+                        "B",
+                        font,
+                        colors.text_hint.to_color32(),
+                    );
+                    let handle = Rect::from_center_size(
+                        r.center(),
+                        vec2(8.0, (r.height() - 4.0).max(0.0)),
+                    );
+                    painter.rect_filled(
+                        handle,
+                        1.0,
+                        colors.control_selected.to_color32(),
+                    );
+                }
+                // Main's metronome, face-only: no clean toggle exists here (the level and the flag
+                // live in the app's settings and audio engine, not in this view).
+                METRONOME => {
+                    ui.painter().rect_filled(r, 0.0, colors.control_fill.to_color32());
+                    ui.painter().text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        "M",
+                        m.font_id(FontSize::Pt12),
+                        colors.text_hint.to_color32(),
+                    );
                 }
                 UNSOLO => {
                     unsolo |= unsolo_button(&mut ui, cx, id, r, soloed);
-                    continue;
                 }
-                _ => {
-                    let ink = if state.selected == Some(i) {
-                        ui.painter().rect_filled(r, 0.0, color);
-                        colors.background.to_color32()
-                    } else {
-                        color
-                    };
-                    draw_icon(ui.painter(), r, icon, ink, 1.0, m);
-                    false
-                }
-            };
-            if changed {
-                changes.push((i, leaf as i32, params[leaf as usize]));
             }
-            let target = AutomationTarget {
-                instance_id: 0,
-                param: leaf as i32,
+            if let Some((param, value)) = reported.take() {
+                changes.push((i, param, value));
+            }
+            // A bound control's press or parameter-menu pick, for the app's recent control. Cue, Arm
+            // and the monitor are file flags, not params, and take no touch.
+            let touch_param = match leaf {
+                SEND0 => send_info.first().map(|&(_, target, _)| 0x2000 + target),
+                SEND1 => send_info.get(1).map(|&(_, target, _)| 0x2000 + target),
+                FADER | PAN | MUTE | SOLO => Some(leaf as i32),
+                COMPACT => Some(FADER as i32),
+                _ => None,
             };
-            if let Some(touch) = Touch::new(target, widgets::signal(&ui, id)) {
-                state.touch = Some((i, touch));
+            if let Some(param) = touch_param {
+                let target = AutomationTarget {
+                    instance_id: 0,
+                    param,
+                };
+                if let Some(touch) = Touch::new(target, widgets::signal(&ui, id)) {
+                    state.touch = Some((i, touch));
+                }
             }
         }
     }
@@ -370,6 +1089,55 @@ pub fn show(
         state.covered,
     );
     changes
+}
+
+/// A send field's face, as the header's send tile ([`mini_mixer`]): the return's letter left and the level
+/// in dB right, over a 1.5 pt rail along the bottom filled by the level over −70…0 dB. Straight on the
+/// strip's background, with no tile of its own.
+fn send_face(
+    painter: &eframe::egui::Painter,
+    rect: Rect,
+    letter: char,
+    level: f32,
+    colors: &crate::theme::ThemeColors,
+    theme: &crate::theme::Theme,
+    m: &Metrics,
+) {
+    let bg = colors.module_fill;
+    let pointer = ink_on(bg, theme);
+    let rail = Rect::from_min_max(
+        pos2(rect.left() + 4.0, rect.bottom() - 3.0),
+        pos2(rect.right() - 4.0, rect.bottom() - SEND_RAIL_H),
+    );
+    let quiet = mix(bg, pointer, 0.25);
+    painter.rect_filled(rail, 1.0, quiet.to_color32());
+    let position = if level > 0.0 {
+        ((f64::from(channel_level_db(level)) - -70.0) / (0.0 - -70.0)) as f32
+    } else {
+        0.0
+    }
+    .clamp(0.0, 1.0);
+    let fill = Rect::from_min_size(rail.min, vec2(rail.width() * position, rail.height()));
+    if fill.width() >= 1.0 {
+        painter.rect_filled(fill, 1.0, mix(quiet, pointer, 0.4).to_color32());
+    }
+    let text = rect.translate(vec2(0.0, -1.0));
+    // One size for all strip text (Camila): 12 pt.
+    let font = m.font_id(FontSize::Pt12);
+    painter.text(
+        text.left_center(),
+        Align2::LEFT_CENTER,
+        letter.to_string(),
+        font.clone(),
+        colors.text_hint.to_color32(),
+    );
+    painter.text(
+        text.right_center(),
+        Align2::RIGHT_CENTER,
+        CHANNEL_PARAMS[0].display_text(level),
+        font,
+        pointer.to_color32(),
+    );
 }
 
 /// A Solo value that solos its channel: the mix rule's > 0.5.
@@ -498,8 +1266,12 @@ mod tests {
     const HALF: f32 = UNIT / 2.0;
 
     fn ids(h: f32, master: bool) -> Vec<NodeId> {
+        ids_with(h, master, !master, false)
+    }
+
+    fn ids_with(h: f32, master: bool, armable: bool, reserve_input: bool) -> Vec<NodeId> {
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(UNIT, h));
-        place_strip(rect, U, master)
+        place_strip(rect, U, U, master, armable, reserve_input)
             .into_iter()
             .map(|(id, _)| id)
             .collect()
@@ -507,56 +1279,173 @@ mod tests {
 
     #[test]
     fn each_part_hides_at_its_height_threshold() {
-        // At its threshold a part is hidden; one pixel taller, it shows.
-        // The name slot always shows.
-        let all = [NAME, FADER, KNOB, MUTE, SOLO, CELL];
-        assert_eq!(ids(13.0 * U, false), all);
-        assert_eq!(ids(10.5 * U + 1.0, false), all);
-        assert_eq!(ids(10.5 * U, false), [NAME, FADER, KNOB, CELL]);
-        assert_eq!(ids(7.5 * U + 1.0, false), [NAME, FADER, KNOB, CELL]);
-        assert_eq!(ids(7.5 * U, false), [NAME, FADER, CELL]);
-        assert_eq!(ids(4.0 * U + 1.0, false), [NAME, FADER, CELL]);
-        assert_eq!(ids(4.0 * U, false), [NAME, CELL]);
-        assert_eq!(ids(2.25 * U + 1.0, false), [NAME, CELL]);
-        assert_eq!(ids(2.25 * U, false), [NAME]);
+        // At its threshold a part shows; one point shorter, it hides. Heights in points (U = 32).
+        // The full strip, top to bottom: name, output, devices, pan, readout, scale, fader, meter,
+        // track-on, Solo, Cue, Arm, the two sends.
+        let all = [
+            NAME, OUTPUT, DEVICES, PAN, READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM,
+            SEND0, SEND1,
+        ];
+        assert_eq!(ids(400.0, false), all);
+        assert_eq!(ids(260.0, false), all);
+        assert_eq!(
+            ids(259.0, false),
+            [NAME, OUTPUT, PAN, READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM, SEND0, SEND1]
+        );
+        assert_eq!(
+            ids(192.0, false),
+            [NAME, OUTPUT, PAN, READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM, SEND0, SEND1]
+        );
+        assert_eq!(
+            ids(191.0, false),
+            [NAME, PAN, READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM, SEND0, SEND1]
+        );
+        assert_eq!(
+            ids(166.0, false),
+            [NAME, PAN, READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM, SEND0, SEND1]
+        );
+        assert_eq!(
+            ids(165.0, false),
+            [PAN, READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM, SEND0, SEND1]
+        );
+        assert_eq!(
+            ids(148.0, false),
+            [PAN, READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM, SEND0, SEND1]
+        );
+        assert_eq!(
+            ids(147.0, false),
+            [PAN, READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM]
+        );
+        assert_eq!(
+            ids(122.0, false),
+            [PAN, READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM]
+        );
+        assert_eq!(
+            ids(121.0, false),
+            [READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM]
+        );
+        assert_eq!(
+            ids(96.0, false),
+            [READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM]
+        );
+        // Below 96 pt the fader gives way to the compact volume.
+        assert_eq!(ids(95.0, false), [COMPACT, MUTE, SOLO, CUE, ARM]);
+        assert_eq!(ids(46.0, false), [COMPACT, MUTE, SOLO, CUE, ARM]);
+        // Without Arm the toggles are track-on, Solo and Cue.
+        assert_eq!(
+            ids_with(400.0, false, false, false),
+            [
+                NAME, OUTPUT, DEVICES, PAN, READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE,
+                SEND0, SEND1
+            ]
+        );
+        // The input block is reserved on every strip once any strip shows it.
+        assert_eq!(
+            ids_with(400.0, false, true, true),
+            [
+                NAME,
+                OUTPUT,
+                DEVICES,
+                PAN,
+                READOUT,
+                SCALE,
+                FADER,
+                METER,
+                INPUT_CAPTION,
+                INPUT_SOURCE,
+                MONITOR,
+                MUTE,
+                SOLO,
+                CUE,
+                ARM,
+                SEND0,
+                SEND1
+            ]
+        );
+        // But not below its step.
+        assert_eq!(
+            ids_with(235.0, false, true, true),
+            [NAME, OUTPUT, PAN, READOUT, SCALE, FADER, METER, MUTE, SOLO, CUE, ARM, SEND0, SEND1]
+        );
     }
 
     #[test]
-    fn the_strip_column_follows_section_8() {
-        // 12 U at U = 32: spacer 24, fader 24..216 (6 U of flex), knob 216..280, row 280..336, cell 336..384.
+    fn the_strip_column_follows_the_suhina_steps() {
+        // 12 U at U = 32 (384 pt): the name bar spans the full 139.2 pt width; the rest sits 6 pt in,
+        // past the colour band. Fixed parts and their gaps: output 16+4, devices 118+4, pan 22+4,
+        // readout 12+2, fader 140 (the flex row), toggles 18, sends 4+22.
         let placed = place_strip(
             Rect::from_min_size(Pos2::ZERO, vec2(UNIT, 12.0 * U)),
             U,
+            U,
+            false,
+            true,
             false,
         );
         let at = |id| rect_of(&placed, id).unwrap();
         let r = |x0, y0, x1, y1| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
-        assert_eq!(at(NAME), r(0.0, 0.0, 128.0, 24.0));
-        // 0.6 × 128 = 76.8 wide, centred from 25.6: edges truncated.
-        assert_eq!(at(FADER), r(25.0, 24.0, 102.0, 216.0));
-        // 0.8 × 128 = 102.4 wide from 12.8.
-        assert_eq!(at(KNOB), r(12.0, 216.0, 115.0, 280.0));
-        assert_eq!(at(MUTE), r(0.0, 280.0, 64.0, 336.0));
-        assert_eq!(at(SOLO), r(64.0, 280.0, 128.0, 336.0));
-        assert_eq!(at(CELL), r(0.0, 336.0, 128.0, 384.0));
-        // Without a fader the spacer keeps the cell at the bottom.
-        let low = place_strip(
-            Rect::from_min_size(Pos2::ZERO, vec2(UNIT, 3.0 * U)),
+        assert_eq!(at(NAME), r(0.0, 0.0, 139.2, 16.0));
+        assert_eq!(at(OUTPUT), r(6.0, 18.0, 139.0, 34.0));
+        assert_eq!(at(DEVICES), r(6.0, 38.0, 139.0, 156.0));
+        assert_eq!(at(PAN), r(6.0, 160.0, 139.0, 182.0));
+        assert_eq!(at(READOUT), r(6.0, 186.0, 139.0, 198.0));
+        // The level row: scale 14 pt, fader flex, meter 14 pt.
+        assert_eq!(at(SCALE), r(6.0, 200.0, 20.0, 340.0));
+        assert_eq!(at(FADER), r(20.0, 200.0, 125.0, 340.0));
+        assert_eq!(at(METER), r(125.0, 200.0, 139.0, 340.0));
+        // The toggles: track-on the rest, Solo, Cue and Arm a fifth each, 2 pt apart.
+        assert_eq!(at(MUTE), r(6.0, 340.0, 53.0, 358.0));
+        assert_eq!(at(SOLO), r(55.0, 340.0, 81.0, 358.0));
+        assert_eq!(at(CUE), r(83.0, 340.0, 110.0, 358.0));
+        assert_eq!(at(ARM), r(112.0, 340.0, 139.0, 358.0));
+        // The sends: two fields side by side, 4 pt apart.
+        assert_eq!(at(SEND0), r(6.0, 362.0, 70.0, 384.0));
+        assert_eq!(at(SEND1), r(74.0, 362.0, 139.0, 384.0));
+        // With the input block reserved the fader loses its height first: 138 pt, the list 64 pt.
+        let reserved = place_strip(
+            Rect::from_min_size(Pos2::ZERO, vec2(UNIT, 12.0 * U)),
+            U,
             U,
             false,
+            true,
+            true,
         );
-        assert_eq!(rect_of(&low, CELL), Some(r(0.0, 48.0, 128.0, 96.0)));
+        let at = |id| rect_of(&reserved, id).unwrap();
+        assert_eq!(at(DEVICES), r(6.0, 38.0, 139.0, 102.0));
+        assert_eq!(at(FADER), r(20.0, 146.0, 125.0, 284.0));
+        assert_eq!(at(INPUT_CAPTION), r(6.0, 284.0, 139.0, 296.0));
+        assert_eq!(at(INPUT_SOURCE), r(6.0, 299.0, 139.0, 315.0));
+        assert_eq!(at(INPUT_MONITOR), r(6.0, 318.0, 139.0, 336.0));
+        assert_eq!(at(MUTE), r(6.0, 340.0, 53.0, 358.0));
     }
 
     #[test]
-    fn the_master_strip_has_unsolo_all_in_the_mute_solo_row() {
+    fn the_master_strip_has_metronome_crossfader_and_unsolo_all_in_the_toggles_row() {
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(UNIT, 12.0 * U));
-        assert_eq!(ids(12.0 * U, true), [NAME, FADER, KNOB, UNSOLO, CELL]);
-        assert_eq!(ids(10.5 * U, true), [NAME, FADER, KNOB, CELL]);
-        let (master, other) = (place_strip(rect, U, true), place_strip(rect, U, false));
-        for id in [NAME, FADER, KNOB, CELL] {
+        assert_eq!(
+            ids(12.0 * U, true),
+            [
+                NAME, OUTPUT, DEVICES, PAN, READOUT, SCALE, FADER, METER, METRONOME,
+                CROSSFADER, UNSOLO, SEND0, SEND1
+            ]
+        );
+        assert_eq!(
+            ids(95.0, true),
+            [COMPACT, METRONOME, CROSSFADER, UNSOLO]
+        );
+        let (master, other) = (
+            place_strip(rect, U, U, true, false, false),
+            place_strip(rect, U, U, false, true, false),
+        );
+        for id in [NAME, OUTPUT, DEVICES, PAN, READOUT, SCALE, FADER, METER, SEND0, SEND1] {
             assert_eq!(rect_of(&master, id), rect_of(&other, id), "{id}");
         }
+        // Metronome 28 pt, `Unsolo All` 64 pt, the crossfader the rest, 2 pt apart.
+        let at = |id| rect_of(&master, id).unwrap();
+        let r = |x0, y0, x1, y1| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        assert_eq!(at(METRONOME), r(6.0, 340.0, 34.0, 358.0));
+        assert_eq!(at(CROSSFADER), r(36.0, 340.0, 73.0, 358.0));
+        assert_eq!(at(UNSOLO), r(75.0, 340.0, 139.0, 358.0));
     }
 
     #[test]
@@ -811,10 +1700,15 @@ mod tests {
 
         /// Part `id` of strip `i` at the current scroll, in points.
         fn part(&self, i: usize, id: NodeId) -> Rect {
+            self.part_with(i, id, i != 0, false)
+        }
+
+        /// Part `id` of strip `i`, with its armable flag and input reservation given.
+        fn part_with(&self, i: usize, id: NodeId, armable: bool, reserve: bool) -> Rect {
             let (view, scroll) = (self.view, self.state.scroll);
             let left = view.left() + i as f32 * UNIT - scroll;
             let strip = Rect::from_min_size(pos2(left, view.top()), vec2(UNIT, view.height()));
-            rect_of(&place_strip(strip, U, i == 0), id).expect("shown")
+            rect_of(&place_strip(strip, U, U, i == 0, armable, reserve), id).expect("shown")
         }
     }
 
@@ -881,11 +1775,15 @@ mod tests {
     }
 
     #[test]
-    fn dragging_the_pan_knob_writes_param_1() {
+    fn dragging_the_pan_field_writes_param_1() {
         let mut rig = Rig::new(1);
+        // The pan field's track: the leaf less 0.5 U at each end (101.2 pt): a quarter of it right
+        // is a quarter of the range.
+        let pan = rig.part(1, PAN);
+        let quarter = (pan.width() - U) / 4.0;
         rig.drag(
-            rig.part(1, KNOB).center(),
-            &[vec2(0.0, -10.0), vec2(0.0, -200.0)],
+            pan.center(),
+            &[vec2(10.0, 0.0), vec2(quarter, 0.0)],
         );
         let pan = rig.song.channels[1].params.pan();
         assert!((pan - 0.75).abs() < 1e-5, "{pan}");
@@ -900,7 +1798,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_drags_the_fader_and_the_pan_knob_a_quarter_as_far() {
+    fn ctrl_drags_the_fader_and_the_pan_field_a_quarter_as_far() {
         let mut rig = Rig::new(1);
         rig.modifiers = Modifiers::COMMAND;
         let quarter = fader_track(&rig, 1) / 4.0;
@@ -910,10 +1808,12 @@ mod tests {
         );
         let level = rig.song.channels[1].params.level();
         assert!((level - (0.8531 - 0.0625)).abs() < 1e-5, "{level}");
-        // 200 points up is 0.25 of the range at full rate.
+        // A quarter of the pan field's track right is 0.25 of the range at full rate.
+        let pan = rig.part(1, PAN);
+        let quarter = (pan.width() - U) / 4.0;
         rig.drag(
-            rig.part(1, KNOB).center(),
-            &[vec2(0.0, -10.0), vec2(0.0, -200.0)],
+            pan.center(),
+            &[vec2(10.0, 0.0), vec2(quarter, 0.0)],
         );
         let pan = rig.song.channels[1].params.pan();
         assert!((pan - 0.5625).abs() < 1e-5, "{pan}");
@@ -934,9 +1834,10 @@ mod tests {
             rig.part(2, FADER).center(),
             &[vec2(0.0, 10.0), vec2(0.0, quarter)],
         );
+        let pan = rig.part(2, PAN);
         rig.drag(
-            rig.part(2, KNOB).center(),
-            &[vec2(0.0, -10.0), vec2(0.0, -200.0)],
+            pan.center(),
+            &[vec2(10.0, 0.0), vec2(200.0, 0.0)],
         );
         rig.changes.clear();
         rig.idle(0.5);
@@ -947,29 +1848,32 @@ mod tests {
         assert!(rig.changes.is_empty());
         rig.idle(0.5);
         // 0.85312, the Level reset value, which is not quite the 0.8531 a new channel stores.
-        let (fader, knob) = (rig.part(2, FADER).center(), rig.part(2, KNOB).center());
+        let (fader, pan) = (rig.part(2, FADER).center(), rig.part(2, PAN).center());
         double_tap(&mut rig, fader);
         assert_eq!(rig.song.channels[2].params.level(), widgets::UNITY);
         assert_eq!(rig.changes, [(2, 0, 0.85312)]);
-        double_tap(&mut rig, knob);
+        double_tap(&mut rig, pan);
         assert_eq!(rig.song.channels[2].params.pan(), 0.5);
         assert_eq!(rig.changes, [(2, 0, 0.85312), (2, 1, 0.5)]);
     }
 
     #[test]
-    fn mute_and_solo_taps_follow_the_two_state_law() {
+    fn track_on_and_solo_taps_follow_the_two_state_law() {
         // Drawn on for any value but 0; a tap writes 1 from exactly 0 and 0 from anything else, 0.5 (a file's) too.
         let mut rig = Rig::new(1);
         rig.song.channels[1].params.0[2] = 0.5;
         rig.song.channels[1].params.0[3] = 0.5;
         rig.frame(vec![]);
-        let (mute, solo) = (rig.part(1, MUTE), rig.part(1, SOLO));
+        let (track_on, solo) = (rig.part(1, MUTE), rig.part(1, SOLO));
         let theme = theme_by_id(0);
-        let menu = theme.colors.menu_fill.to_color32();
-        // Inverted: Mute 0.5 draws the muted side, dot down.
-        assert_eq!(rig.dots(mute), [(mute.center() + vec2(0.0, 8.0), menu)]);
-        assert_eq!(rig.texts(solo)[0].1, theme.colors.text.to_color32());
-        rig.click(mute.center());
+        let size = Metrics::from_pixels_per_point(1.0, DEFAULT_UI_SCALE)
+            .font_id(FontSize::Pt12)
+            .size;
+        // Track-on shows the track's number; muted (0.5) it is dim, Solo "S" dim too.
+        let dim = theme.colors.text.to_color32().gamma_multiply(0.25);
+        assert_eq!(rig.texts(track_on)[0].0, "2");
+        assert_eq!(rig.texts(solo), [("S".to_owned(), dim, size)]);
+        rig.click(track_on.center());
         rig.click(solo.center());
         assert_eq!(rig.changes, [(1, 2, 0.0), (1, 3, 0.0)]);
         rig.click(solo.center());
@@ -1024,11 +1928,11 @@ mod tests {
         };
         // Instance 0, the strip's param: Level, Pan, Mute, Solo.
         assert_eq!(press(&mut rig, 2, FADER), Some((2, 0, 0, None)));
-        assert_eq!(press(&mut rig, 1, KNOB), Some((1, 0, 1, None)));
+        assert_eq!(press(&mut rig, 1, PAN), Some((1, 0, 1, None)));
         assert_eq!(press(&mut rig, 1, MUTE), Some((1, 0, 2, None)));
         assert_eq!(press(&mut rig, 0, FADER), Some((0, 0, 0, None)));
-        // The bottom cell is no control.
-        assert_eq!(press(&mut rig, 1, CELL), None);
+        // The output row is face-only: no control.
+        assert_eq!(press(&mut rig, 1, OUTPUT), None);
         assert_eq!(rig.state.touch, None);
     }
 
@@ -1063,11 +1967,11 @@ mod tests {
             touch.map(|(channel, t)| (channel, t.target.param, t.pick))
         };
         assert_eq!(
-            unlink(&mut rig, 1, KNOB),
+            unlink(&mut rig, 1, PAN),
             Some((1, 1, Some(CtrlAction::UnlinkMidiCc)))
         );
         // Dimmed on channel 2, and on channel 1's Level: nothing picked.
-        assert_eq!(unlink(&mut rig, 2, KNOB), None);
+        assert_eq!(unlink(&mut rig, 2, PAN), None);
         assert_eq!(unlink(&mut rig, 1, FADER), None);
     }
 
@@ -1096,7 +2000,7 @@ mod tests {
             offered
         };
         assert!(offers(&mut rig, FADER));
-        assert!(offers(&mut rig, KNOB));
+        assert!(offers(&mut rig, PAN));
         assert!(!offers(&mut rig, MUTE));
         assert!(!offers(&mut rig, SOLO));
     }
@@ -1105,24 +2009,17 @@ mod tests {
     fn a_tap_off_the_controls_makes_its_strip_current() {
         let mut rig = Rig::new(2);
         assert_eq!(rig.state.selected, None);
-        // The bottom cell, the name slot, beside the fader, and the master's mute/solo row beside `Unsolo All`.
+        // The output row, the name slot, beside the fader, and the master's crossfader (face-only).
         let beside = |rig: &Rig, i| {
             let fader = rig.part(i, FADER);
             pos2(fader.left() - 8.0, fader.center().y)
         };
-        let row = |rig: &Rig| {
-            let row = Rect::from_min_max(
-                rig.part(0, KNOB).left_bottom(),
-                rig.part(0, CELL).right_top(),
-            );
-            pos2(row.left() + 4.0, row.center().y)
-        };
         for (at, i) in [
-            (rig.part(2, CELL).center(), 2),
+            (rig.part(2, OUTPUT).center(), 2),
             (rig.part(1, NAME).center(), 1),
             (beside(&rig, 2), 2),
-            (row(&rig), 0),
-            (rig.part(1, CELL).center(), 1),
+            (rig.part(0, CROSSFADER).center(), 0),
+            (rig.part(1, OUTPUT).center(), 1),
         ] {
             rig.click(at);
             assert_eq!(rig.state.selected, Some(i), "{at:?}");
@@ -1132,7 +2029,7 @@ mod tests {
         rig.click(rig.part(2, MUTE).center());
         rig.click(rig.part(2, SOLO).center());
         rig.click(rig.part(2, FADER).center());
-        rig.click(rig.part(2, KNOB).center());
+        rig.click(rig.part(2, PAN).center());
         assert_eq!(rig.state.selected, Some(1));
         assert_eq!(rig.changes, [(2, 2, 1.0), (2, 3, 1.0)]);
     }
@@ -1152,22 +2049,22 @@ mod tests {
         rig.button(from + vec2(10.0, 12.0), false);
         assert_eq!(rig.state.selected, Some(1));
         // Held 0.27 s (0.25 s and the release frame): still a tap.
-        let cell = rig.part(2, CELL).center();
-        rig.press(cell);
+        let output = rig.part(2, OUTPUT).center();
+        rig.press(output);
         rig.idle(0.25);
-        rig.button(cell, false);
+        rig.button(output, false);
         assert_eq!(rig.state.selected, Some(2));
         // Held 0.3 s: a long tap, which the mixer ignores.
-        let cell = rig.part(1, CELL).center();
-        rig.press(cell);
+        let output = rig.part(1, OUTPUT).center();
+        rig.press(output);
         rig.idle(0.3);
-        rig.button(cell, false);
+        rig.button(output, false);
         assert_eq!(rig.state.selected, Some(2));
         // Out of the calm zone and back: a scroll, not a tap.
-        rig.press(cell);
-        rig.move_to(cell + vec2(17.0, 0.0));
-        rig.move_to(cell);
-        rig.button(cell, false);
+        rig.press(output);
+        rig.move_to(output + vec2(17.0, 0.0));
+        rig.move_to(output);
+        rig.button(output, false);
         assert_eq!(rig.state.selected, Some(2));
         assert!(rig.changes.is_empty());
     }
@@ -1413,12 +2310,12 @@ mod tests {
         };
         // A touch-down on a control.
         let mut rig = flung();
-        let knob = pos2(VIEW.left() + 2.5 * UNIT, rig.part(2, KNOB).center().y);
-        rig.press(knob);
+        let pan = pos2(VIEW.left() + 2.5 * UNIT, rig.part(2, PAN).center().y);
+        rig.press(pan);
         let held = rig.state.scroll;
         rig.idle(0.5);
         assert_eq!(rig.state.scroll, held);
-        rig.button(knob, false);
+        rig.button(pan, false);
         rig.idle(0.5);
         assert_eq!(rig.state.scroll, held);
         // A wheel event too small to step.
@@ -1470,24 +2367,40 @@ mod tests {
     }
 
     #[test]
-    fn the_mute_pill_is_inverted_dot_up_when_not_muted() {
+    fn the_track_on_button_shows_the_track_number_lit_while_on() {
         let mut rig = Rig::new(1);
         let theme = theme_by_id(0);
-        let mute = rig.part(1, MUTE);
-        let channel = channel_color(rig.song.channels[1].hue, &theme).to_color32();
-        let menu = theme.colors.menu_fill.to_color32();
-        // Mute = 0: the dot is 4 t (t = 2) above the middle, in the channel colour.
+        let track_on = rig.part(1, MUTE);
+        let size = Metrics::from_pixels_per_point(1.0, DEFAULT_UI_SCALE)
+            .font_id(FontSize::Pt12)
+            .size;
+        // Mute = 0: the number in the background ink on the lit `control_selected` fill.
         assert_eq!(rig.song.channels[1].params.0[2], 0.0);
-        assert_eq!(rig.dots(mute), [(mute.center() - vec2(0.0, 8.0), channel)]);
-        // A click mutes: Mute = 1, and the dot drops and goes menuFill.
-        rig.click(mute.center());
+        assert_eq!(
+            rig.texts(track_on),
+            [(
+                "2".to_owned(),
+                theme.colors.background.to_color32(),
+                size
+            )]
+        );
+        // A click mutes: Mute = 1, and the number goes dim on `control_fill`.
+        rig.click(track_on.center());
         assert_eq!(rig.changes, [(1, 2, 1.0)]);
         assert_eq!(rig.song.channels[1].params.0[2], 1.0);
-        assert_eq!(rig.dots(mute), [(mute.center() + vec2(0.0, 8.0), menu)]);
+        let dim = mix(theme.colors.text, theme.colors.background, 0.5).to_color32();
+        assert_eq!(rig.texts(track_on), [("2".to_owned(), dim, size)]);
         // And back.
-        rig.click(mute.center());
+        rig.click(track_on.center());
         assert_eq!(rig.changes, [(1, 2, 1.0), (1, 2, 0.0)]);
-        assert_eq!(rig.dots(mute), [(mute.center() - vec2(0.0, 8.0), channel)]);
+        assert_eq!(
+            rig.texts(track_on),
+            [(
+                "2".to_owned(),
+                theme.colors.background.to_color32(),
+                size
+            )]
+        );
     }
 
     #[test]
@@ -1500,18 +2413,18 @@ mod tests {
             .font_id(FontSize::Pt12)
             .size;
         let dim = text.gamma_multiply(0.25);
-        // Off: dim `Solo`, and no pill.
-        assert_eq!(rig.texts(solo), [("Solo".to_owned(), dim, size)]);
+        // Off: dim `S`, and no pill.
+        assert_eq!(rig.texts(solo), [("S".to_owned(), dim, size)]);
         assert!(rig.dots(solo).is_empty());
         // On: lit.
         rig.click(solo.center());
         assert_eq!(rig.changes, [(1, 3, 1.0)]);
-        assert_eq!(rig.texts(solo), [("Solo".to_owned(), text, size)]);
+        assert_eq!(rig.texts(solo), [("S".to_owned(), text, size)]);
         assert!(rig.dots(solo).is_empty());
     }
 
-    /// 10 pt at U = 32.
-    const NAME_SIZE: f32 = 20.0;
+    /// 12 pt at U = 32.
+    const NAME_SIZE: f32 = 24.0;
 
     #[test]
     fn a_long_channel_name_is_truncated_keeping_its_last_5_characters() {
@@ -1530,16 +2443,16 @@ mod tests {
         assert!(full.starts_with(head) && head.len() > 5, "{shown}");
         assert_eq!(tail, "strip", "{shown}");
         assert_eq!(*size, NAME_SIZE);
-        // Centred in the slot and no wider than it.
+        // Left-aligned in the slot, 4 pt in, and no wider than the slot.
         assert!(
-            (at.center().x - slot.center().x).abs() < 1.0,
+            (at.left() - slot.left() - 4.0).abs() < 1.0,
             "{at:?} {slot:?}"
         );
-        assert!(at.width() <= slot.width(), "{at:?} {slot:?}");
+        assert!(at.right() <= slot.right() + 1.0, "{at:?} {slot:?}");
     }
 
     #[test]
-    fn a_short_channel_name_is_drawn_whole_centred_in_its_slot() {
+    fn a_short_channel_name_is_drawn_whole_left_aligned_in_its_slot() {
         let rig = Rig::new(1);
         for i in [0, 1] {
             let (slot, name) = (rig.part(i, NAME), &rig.song.channels[i].name);
@@ -1550,35 +2463,36 @@ mod tests {
             assert_eq!(shown, name);
             assert_eq!(*size, NAME_SIZE);
             assert!(
-                (at.center().x - slot.center().x).abs() < 1.0,
+                (at.left() - slot.left() - 4.0).abs() < 1.0,
                 "{at:?} {slot:?}"
             );
         }
     }
 
     #[test]
-    fn the_name_is_in_the_channel_colour_at_every_strip_height() {
+    fn the_name_is_in_the_readable_ink_on_its_raw_fill() {
         let theme = theme_by_id(0);
         let mut rig = Rig::new(1);
-        // Full height, the 2.25 U threshold (name only) and a strip shorter than the name slot.
-        for h in [VIEW.height(), 2.25 * U, 0.5 * U] {
-            rig.view = Rect::from_min_size(VIEW.min, vec2(VIEW.width(), h));
-            rig.frame(vec![]);
-            for i in [0, 1] {
-                let channel = &rig.song.channels[i];
-                let color = channel_color(channel.hue, &theme).to_color32();
-                let texts = rig.texts(rig.part(i, NAME));
-                assert_eq!(
-                    texts,
-                    [(channel.name.clone(), color, NAME_SIZE)],
-                    "strip {i} at {h}"
-                );
-            }
+        rig.frame(vec![]);
+        for i in [0, 1] {
+            let channel = &rig.song.channels[i];
+            let fill = channel_color(channel.hue, &theme);
+            let ink = ink_on(fill, &theme).to_color32();
+            let texts = rig.texts(rig.part(i, NAME));
+            assert_eq!(
+                texts,
+                [(channel.name.clone(), ink, NAME_SIZE)],
+                "strip {i}"
+            );
         }
+        // Below the name step the name bar is gone: the strip starts with the pan field.
+        rig.view = Rect::from_min_size(VIEW.min, vec2(VIEW.width(), 165.0));
+        rig.frame(vec![]);
+        assert_eq!(ids(165.0, false)[0], PAN);
     }
 
     #[test]
-    fn each_strip_meters_its_channel_beside_the_fader_cap() {
+    fn each_strip_meters_its_channel_over_the_fader_track() {
         use honeydew_audio::MeterSnapshot;
         use honeydew_audio::device::ModuleKey;
         let theme = theme_by_id(0);
@@ -1599,42 +2513,161 @@ mod tests {
         let quiet = 10_f32.powf(-1.5);
         rig.meters = vec![meter(0, 1.0, 0.0), meter(1, quiet, quiet)];
         rig.frame(vec![]);
-        // Bars 3t (6) wide with a 1t gap, from 1t right of the 1.25 U cap, over the fader's track (the 6 U fader inset
-        // 0.5 U), from the bottom up by the meter law.
-        let bars = |i: usize| {
-            let fader = rig.part(i, FADER);
-            let color = channel_color(rig.song.channels[i].hue, &theme).to_color32();
-            let (track, cap) = (
-                fader.shrink2(vec2(0.0, 0.5 * U)),
-                fader.center().x + 0.625 * U,
-            );
-            let rects = rig.shapes.iter().filter_map(|s| match &s.shape {
-                Shape::Rect(r) if r.fill == color && r.rect.left() > cap => Some(r.rect),
-                _ => None,
-            });
-            (rects.collect::<Vec<_>>(), track, cap)
-        };
-        let (master, track, cap) = bars(0);
-        let bar = |x: f32, m: f32| {
-            Rect::from_x_y_ranges(
-                x..=x + 6.0,
-                track.bottom() - track.height() * m..=track.bottom(),
-            )
-        };
-        // 0 dB is (60/66)^1.6667 ≈ 0.853 up the track: about the unity ticks' height.
+        // Two 6 pt bars with a 2 pt gap, over the fader's track (the 140 pt fader inset 0.5 U at
+        // each end: the track is 108 pt), filled from the bottom by the meter law; the held peak a
+        // 1 px line at the fill's top. 0 dB is (60/66)^1.6667 ≈ 0.853 up the track.
         let full = crate::ui::mini_mixer::meter(1.0);
         assert!((full - widgets::UNITY).abs() < 1e-3, "{full}");
-        assert_eq!(master, [bar(cap + 2.0, full)]);
-        let (one, track, cap) = bars(1);
+        let bars = |i: usize| {
+            let fader = rig.part(i, FADER);
+            let track = widgets::fader_track(
+                fader,
+                &Metrics::from_pixels_per_point(1.0, DEFAULT_UI_SCALE),
+            );
+            let meter_rect = rig.part(i, METER);
+            let (normal, hot) = (
+                theme.colors.meter_normal.to_color32(),
+                theme.colors.meter_hot.to_color32(),
+            );
+            let rects = rig.shapes.iter().filter_map(|s| match &s.shape {
+                Shape::Rect(r)
+                    if (r.fill == normal || r.fill == hot)
+                        && r.rect.left() >= meter_rect.left()
+                        && r.rect.right() <= meter_rect.right() + 1.0 =>
+                {
+                    Some((r.rect, r.fill))
+                }
+                _ => None,
+            });
+            (rects.collect::<Vec<_>>(), track, meter_rect)
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1.5;
+        let (master, track, meter_rect) = bars(0);
+        // The left bar only: the green part, the gold part above −3 dB, and the held-peak line.
+        assert_eq!(master.len(), 3, "{master:?}");
+        let (normal, hot) = (
+            theme.colors.meter_normal.to_color32(),
+            theme.colors.meter_hot.to_color32(),
+        );
+        let top = track.bottom() - track.height() * full;
+        let hot_top = track.bottom() - track.height() * METER_HOT;
+        let mut by_y: Vec<_> = master.clone();
+        by_y.sort_by(|a, b| {
+            a.0.top()
+                .partial_cmp(&b.0.top())
+                .unwrap()
+                .then(a.0.height().partial_cmp(&b.0.height()).unwrap())
+        });
+        let [(line, line_ink), (gold, gold_ink), (green, green_ink)] = &by_y[..] else {
+            panic!("{by_y:?}")
+        };
+        assert_eq!((*line_ink, *gold_ink, *green_ink), (hot, hot, normal));
+        assert!(near(line.top(), top) && near(line.height(), 1.0), "{line:?}");
+        assert!(near(gold.top(), top) && near(gold.bottom(), hot_top), "{gold:?}");
+        assert!(
+            near(green.top(), hot_top) && near(green.bottom(), track.bottom()),
+            "{green:?}"
+        );
+        for (rect, _) in &by_y {
+            assert!(near(rect.left(), meter_rect.left()) && near(rect.width(), 6.0));
+        }
+        // Channel 1, both sides at −30 dB: below the hot threshold, so two green bars and two
+        // held-peak lines, and nothing gold.
+        let (one, track, meter_rect) = bars(1);
+        assert_eq!(one.len(), 4, "{one:?}");
         let m = crate::ui::mini_mixer::meter(quiet);
         assert!(m > 0.1 && m < 0.5, "{m}");
-        let bar = |x: f32| {
-            Rect::from_x_y_ranges(
-                x..=x + 6.0,
-                track.bottom() - track.height() * m..=track.bottom(),
-            )
+        let top = track.bottom() - track.height() * m;
+        assert!(one.iter().all(|(_, ink)| *ink == normal));
+        let mut left: Vec<_> = one
+            .iter()
+            .filter(|(r, _)| near(r.left(), meter_rect.left()))
+            .collect();
+        left.sort_by(|a, b| {
+            a.0.top()
+                .partial_cmp(&b.0.top())
+                .unwrap()
+                .then(a.0.height().partial_cmp(&b.0.height()).unwrap())
+        });
+        let [(line, _), (bar, _)] = &left[..] else {
+            panic!("{left:?}")
         };
-        assert_eq!(one, [bar(cap + 2.0), bar(cap + 10.0)]);
+        assert!(near(line.top(), top) && near(line.height(), 1.0), "{line:?}");
+        assert!(
+            near(bar.top(), top) && near(bar.bottom(), track.bottom()),
+            "{bar:?}"
+        );
+        let right: Vec<_> = one
+            .iter()
+            .filter(|(r, _)| near(r.left(), meter_rect.left() + 8.0))
+            .collect();
+        assert_eq!(right.len(), 2, "{one:?}");
+    }
+
+    #[test]
+    fn the_readout_shows_the_level_over_the_fader_and_the_output_row_names_main() {
+        let mut rig = Rig::new(1);
+        rig.song.channels[1].params.0[0] = 1.0;
+        rig.frame(vec![]);
+        assert_eq!(
+            rig.texts(rig.part(1, READOUT))
+                .into_iter()
+                .map(|t| t.0)
+                .collect::<Vec<_>>(),
+            ["+6.0 dB"]
+        );
+        let output = rig.texts(rig.part(1, OUTPUT));
+        assert!(output.iter().any(|t| t.0 == "→"), "{output:?}");
+        assert!(output.iter().any(|t| t.0 == "Main"), "{output:?}");
+        // No return sends: both send fields read "A −inf" / "B −inf", face-only.
+        for (part, letter) in [(SEND0, "A"), (SEND1, "B")] {
+            let texts = rig.texts(rig.part(1, part));
+            assert!(texts.iter().any(|t| t.0 == letter), "{texts:?}");
+            assert!(texts.iter().any(|t| t.0 == "-inf."), "{texts:?}");
+        }
+        assert_eq!(rig.changes, []);
+        // No devices: the list says so.
+        assert_eq!(
+            rig.texts(rig.part(1, DEVICES))
+                .into_iter()
+                .map(|t| t.0)
+                .collect::<Vec<_>>(),
+            ["No devices"]
+        );
+    }
+
+    #[test]
+    fn cue_and_arm_toggle_the_channel_file_flags() {
+        let mut rig = Rig::new(1);
+        let (cue, arm) = (rig.part(1, CUE), rig.part(1, ARM));
+        let theme = theme_by_id(0);
+        let size = Metrics::from_pixels_per_point(1.0, DEFAULT_UI_SCALE)
+            .font_id(FontSize::Pt12)
+            .size;
+        assert!(!rig.song.channels[1].file.cue);
+        assert!(!rig.song.channels[1].file.record_armed);
+        // Cue shows its "C", dim until on.
+        let dim = theme.colors.text_secondary.to_color32();
+        assert_eq!(rig.texts(cue), [("C".to_owned(), dim, size)]);
+        rig.click(cue.center());
+        assert!(rig.song.channels[1].file.cue);
+        assert_eq!(
+            rig.texts(cue),
+            [(
+                "C".to_owned(),
+                theme.colors.background.to_color32(),
+                size
+            )]
+        );
+        // Arm shows its ring; the dot fills while armed. (The ring is a circle too, with a
+        // transparent fill, so the dot is the circle in the recording colour.)
+        let red = theme.colors.recording.to_color32();
+        assert!(!rig.dots(arm).iter().any(|(_, ink)| *ink == red));
+        rig.click(arm.center());
+        assert!(rig.song.channels[1].file.record_armed);
+        assert!(rig.dots(arm).iter().any(|(at, ink)| *at == arm.center() && *ink == red));
+        // File flags are not params: no change is reported for them.
+        assert_eq!(rig.changes, []);
     }
 
     #[test]
