@@ -183,8 +183,15 @@ const GRIP: [f32; 2] = [0.18, 0.44];
 const ARROW_MIX: f32 = 0.7;
 /// Under the mouse a handle is this much larger.
 const HOVER: f32 = 1.05;
-/// Clip boxes are square-cornered: 0, since the redesign (Suhina: radius 0 everywhere).
-pub(crate) const CORNER: f32 = 0.0;
+/// Clip boxes' corner radius, in U: 2 pt at the default scale (Suhina's clip radius).
+pub(crate) const CORNER: f32 = 0.0625;
+/// A clip's name bar height, in points, and the least a clip's height must be to have one
+/// (Suhina's `CLIP_NAME_BAR` / `CLIP_BODY_LEAST`).
+const NAME_BAR_H: f32 = 22.0;
+const BODY_LEAST: f32 = 36.0;
+/// A clip name's inset from its box's left edge, and its right edge's, in points (Suhina's name rect).
+const NAME_LEFT_PT: f32 = 7.0;
+const NAME_RIGHT_PT: f32 = 5.0;
 /// The selection fill: `text` at α 0.15 + 0.05·cos(2π·p), p advancing this much a drawn frame (an 80-frame cycle).
 const PULSE: [f32; 3] = [0.15, 0.05, 0.0125];
 /// The handles' pop-in: a ← 0.6·a per frame.
@@ -197,12 +204,9 @@ const ROW_M: f32 = 0.2;
 /// Labels shrink until each fits this share of a button's diameter.
 const LABEL_FIT: f32 = 0.85;
 // The clip drawing.
-/// The name's strip, the top of the body, in U: the miniature starts this far below the clip box's top.
+/// The name's band, the top of the body, in U: on a clip too low for a name bar ([`name_bar_h`]), the name shows
+/// there and the miniature does not draw.
 const NAME_H: f32 = 0.7;
-/// The name starts this many device pixels right of the clip box (or at the grid's left edge), and ends this many
-/// left of its right end.
-const NAME_IN_PX: f32 = 5.0;
-const NAME_END_PX: f32 = 2.0;
 /// The name's middle ellipsis keeps up to this many tail characters.
 const NAME_K: usize = 5;
 /// The miniature ends this many t above the clip box's bottom.
@@ -2221,18 +2225,23 @@ impl Look {
 }
 
 /// A clip of `lane` in its clip box `b` ([`clip_box`]) on `painter`, which is clipped to the grid
-/// (a = playlistTrackBackgroundTransparency). Every box is square-cornered:
+/// (a = playlistTrackBackgroundTransparency). Suhina's clip (`paint_clip` in
+/// `suhina-ui/crates/ui/src/arrangement/arrangement_view/clip.rs`), radius 2 pt:
 /// 1. the current clip only: its frame F ([`current_frame`]) filled with `background`, then with `text` at α a, so a
 ///    ring 1.5t wide shows round the clip on every side; its outline comes after every clip ([`paint_outline`]);
 /// 2. the frame: `background` at α 0.3 over the box grown by a device pixel;
-/// 3. the body: `controlFill` solid, with a 2 px strip in the channel colour along its top edge (Suhina's clip);
-/// 4. the name ([`clip_name`]): 8 pt in the text colour, below the strip, in a 0.7 U band from 5 px in (or the
-///    grid's left edge) to 2 px before the right end, left-aligned and centred, a middle ellipsis keeping 5;
+/// 3. the body: the channel colour at 82 % over `moduleFill` (+12 while the current clip), grey (`menuFill`) while
+///    muted; a name bar 22 pt tall (only when the box is at least 36 pt tall, at most half its height less 1 pt) a
+///    hair off the body, its top corners rounded, with a quiet divider under it; a 3 px leading edge down the left
+///    side (4 px while current) in the body's readable ink, the raw channel colour while muted or current;
+/// 4. the name ([`clip_name`]): 8 pt in the body's readable ink, in the name bar 7 pt in and 5 pt from the right
+///    end, 3 pt from its top and bottom, left-aligned and centred, a middle ellipsis keeping 5; too low for a bar,
+///    the name shows in the body instead and no content draws;
 /// 5. its loop repeats ([`repeats`]): a `background` triangle pointing down at each one's start from the second on,
-///    and the miniature of the notes ([`notes`]), automation ([`automation`]) or sample (`wave`, [`waveform`]) in the
-///    content rect, below the strip and name to 6t above its bottom, in the tint ([`tint`]): notes by velocity, the
-///    rest at [`CURVE_TINT`], a dimmed repeat ([`Look::dims`]) at 0. A loop narrower than a pixel draws no repeats, and
-///    a collapsed track's clip none (#83): its strip and name alone.
+///    below the name bar, and the miniature of the notes ([`notes`]), automation ([`automation`]) or sample (`wave`,
+///    [`waveform`]) in the content rect, below the name bar to 6t above its bottom, in the body's readable ink:
+///    notes brighter with velocity, the rest full ink, a dimmed repeat ([`Look::dims`]) stepped back toward the
+///    body. A loop narrower than a pixel draws no repeats, and a collapsed track's clip none (#83): its name alone.
 #[allow(clippy::too_many_arguments)]
 fn paint_clip(
     painter: &Painter,
@@ -2258,21 +2267,56 @@ fn paint_clip(
     painter.rect_filled(b.expand(px), r + px, alpha(bg, FRAME_ALPHA));
     let color = channel_color(channel.hue, theme);
     let body = painter.with_clip_rect(painter.clip_rect().intersect(b));
-    // Suhina's clip: a neutral body (`controlFill`), a 2 px strip in the channel colour along the top edge,
-    // and the name in the text colour below the strip.
-    let strip_h = 2.0 * px;
-    body.rect_filled(b, r, theme.colors.control_fill.to_color32());
+    // Suhina's clip body: the channel colour at 82 % over `moduleFill`, brighter (+12) while the current clip,
+    // grey while muted; its readable ink is dark on a light body, light on a dark one.
+    let strength = if look.current { 0.94 } else { 0.82 };
+    let body_color = if look.dimmed {
+        theme.colors.menu_fill
+    } else {
+        mix(theme.colors.module_fill, color, strength)
+    };
+    let ink = ink_on(body_color, theme);
+    body.rect_filled(b, r, body_color.to_color32());
+    let bar_h = name_bar_h(b);
+    if let Some(bar_h) = bar_h {
+        let bar = Rect::from_x_y_ranges(b.x_range(), b.top()..=b.top() + bar_h);
+        let bar_fill = mix(body_color, ink, 0.045);
+        body.rect_filled(
+            bar,
+            egui::CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 },
+            bar_fill.to_color32(),
+        );
+        // A quiet divider ties the title to the stronger leading edge.
+        let line_ink = mix(body_color, ink, 0.5);
+        body.rect_filled(
+            Rect::from_x_y_ranges(b.x_range(), bar.bottom() - px..=bar.bottom()),
+            0.0,
+            mix(body_color, line_ink, 0.4).to_color32(),
+        );
+    }
+    // The leading edge, over the name bar's left end: the raw channel colour while muted or current.
+    let edge_w = if look.current { 4.0 } else { 3.0 };
+    let edge_ink = if look.dimmed || look.current {
+        color
+    } else {
+        mix(body_color, ink, 0.5)
+    };
     body.rect_filled(
-        Rect::from_x_y_ranges(b.x_range(), b.top()..=b.top() + strip_h),
-        0.0,
-        color.to_color32(),
+        Rect::from_min_size(b.min, vec2(edge_w, b.height())),
+        egui::CornerRadius { nw: 2, ne: 0, sw: 2, se: 0 },
+        edge_ink.to_color32(),
     );
-    let (_, stops) = tint(theme, color);
-    let left = (b.left() + NAME_IN_PX * px).max(painter.clip_rect().left());
-    let name = Rect::from_x_y_ranges(
-        left..=b.right() - NAME_END_PX * px,
-        b.top() + strip_h..=b.top() + strip_h + m.u(NAME_H),
-    );
+    let left = (b.left() + NAME_LEFT_PT).max(painter.clip_rect().left());
+    let name = match bar_h {
+        Some(bar_h) => Rect::from_x_y_ranges(
+            left..=b.right() - NAME_RIGHT_PT,
+            b.top() + 3.0..=b.top() + bar_h - 3.0,
+        ),
+        None => Rect::from_x_y_ranges(
+            left..=b.right() - NAME_RIGHT_PT,
+            b.top()..=b.top() + m.u(NAME_H),
+        ),
+    };
     if name.width() > 0.0 {
         let font = m.font_id(FontSize::Pt8);
         let label = clip_name(channel, lane, clip);
@@ -2282,10 +2326,13 @@ fn paint_clip(
             Align2::LEFT_CENTER,
             label,
             font,
-            text.to_color32(),
+            ink.to_color32(),
             NAME_K,
         );
     }
+    let Some(bar_h) = bar_h else {
+        return;
+    };
     if lane.collapsed {
         return;
     }
@@ -2299,7 +2346,7 @@ fn paint_clip(
     };
     let x = |i: u64| m.floor_px(axis.x(base + i as f64 * lp)).max(b.left());
     for i in all.clone().filter(|&i| i >= 1) {
-        let (x, top) = (x(i), m.floor_px(b.top() + strip_h));
+        let (x, top) = (x(i), m.floor_px(b.top() + bar_h));
         let points = vec![
             pos2(x - 2.0 * t, top),
             pos2(x + 2.0 * t, top),
@@ -2313,7 +2360,7 @@ fn paint_clip(
     }
     let area = Rect::from_x_y_ranges(
         b.x_range(),
-        b.top() + strip_h + m.u(NAME_H)..=b.bottom() - CONTENT_END_T * t,
+        b.top() + bar_h..=b.bottom() - CONTENT_END_T * t,
     );
     let steps = lane.kind == LaneKind::Drums && lane.grid == DrumGrid::Steps;
     // The repeats in runs that dim alike: before the picked one, it, and after it.
@@ -2330,19 +2377,40 @@ fn paint_clip(
         let painter = body.with_clip_rect(seen.intersect(span));
         let dim = look.dims(run.start);
         let ink = |velocity: u8| {
+            // Notes in the body's readable ink, brighter with velocity; a dimmed repeat steps back toward the body.
             let t = if dim {
-                0.0
+                0.6
             } else {
-                f32::from(velocity) / 255.0
+                0.35 + 0.65 * f32::from(velocity) / 255.0
             };
-            sample(&stops, t).to_color32()
+            mix(body_color, ink, t).to_color32()
         };
         notes(&painter, clip, steps, area, axis, ink, m);
-        let ink = sample(&stops, if dim { 0.0 } else { CURVE_TINT }).to_color32();
+        let ink = if dim {
+            mix(body_color, ink, 0.6).to_color32()
+        } else {
+            ink.to_color32()
+        };
         automation(&painter, clip, area, axis, ink, m);
         if let Some(wave) = wave {
             waveform(&painter, clip, wave, area, axis, ink, m);
         }
+    }
+}
+
+/// A clip box's name bar height: 22 pt, at most half the box less 1 pt, only when the box is at least 36 pt tall
+/// (Suhina's `clip_name_bar`).
+fn name_bar_h(b: Rect) -> Option<f32> {
+    (b.height() >= BODY_LEAST).then(|| NAME_BAR_H.min(b.height() * 0.5 - 1.0))
+}
+
+/// The ink that reads on `body`: dark on a light body, light on a dark one (Suhina's `ink_on`).
+fn ink_on(body: Rgba, theme: &Theme) -> Rgba {
+    let lightness = (body.r.max(body.g).max(body.b) + body.r.min(body.g).min(body.b)) / 2.0;
+    if lightness > 0.5 {
+        theme.colors.background
+    } else {
+        theme.colors.text
     }
 }
 
@@ -2436,7 +2504,7 @@ fn paint_live(
     let (b, m) = (clip_box(rect, cx.m), cx.m);
     let area = Rect::from_x_y_ranges(
         b.x_range(),
-        b.top() + m.u(NAME_H)..=b.bottom() - CONTENT_END_T * m.t(),
+        b.top() + name_bar_h(b).unwrap_or(m.u(NAME_H))..=b.bottom() - CONTENT_END_T * m.t(),
     );
     let steps = lane.kind == LaneKind::Drums && lane.grid == DrumGrid::Steps;
     let ink = channel_color(channel.hue, cx.theme).to_color32();
@@ -4633,8 +4701,7 @@ mod tests {
     type Paths = Vec<(Vec<Pos2>, Color32)>;
 
     /// The test clips' track row less the device pixel of gap under it, Y_r 100 and Y_{r+1} 164: at ppp 1 (U 32,
-    /// t 2) the clip box spans y 101 ..= 161, the name strip 103 ..= 125.4 (below the 2 px top strip) and the
-    /// miniature 125.4 ..= 149.
+    /// t 2) the clip box spans y 101 ..= 161, the name bar 101 ..= 123 and the miniature 123 ..= 149.
     const TRACK: Rect = Rect {
         min: pos2(0.0, 100.0),
         max: pos2(2000.0, 163.0),
@@ -4877,9 +4944,8 @@ mod tests {
     }
 
     #[test]
-    fn the_body_is_neutral_with_a_channel_colour_strip_along_its_top_edge() {
-        let mut theme = theme_by_id(0);
-        theme.options.playlist_track_background_transparency = 0.5;
+    fn the_body_is_the_channel_colour_at_82_over_module_fill_with_a_name_bar_and_a_leading_edge() {
+        let theme = theme_by_id(0);
         let (shapes, b) = paint_all(&notes_lane(4.0), None, Look::default(), &theme, ALL, AXIS);
         let fills: Vec<(Rect, Color32)> = (shapes.iter())
             .filter_map(|s| match s {
@@ -4888,21 +4954,29 @@ mod tests {
             })
             .collect();
         let color = channel_color(synth().channels[1].hue, &theme);
-        // The frame, then the neutral body (solid, whatever the track transparency), then the 2 px strip in the
-        // channel colour along the top edge.
-        assert_eq!(fills[1], (b, theme.colors.control_fill.to_color32()));
+        let body_c = mix(theme.colors.module_fill, color, 0.82);
+        let ink_c = ink_on(body_c, &theme);
+        // The frame, then the body, the 22 pt name bar a hair off it, its divider, and the 3 px leading edge.
+        assert_eq!(fills[1], (b, body_c.to_color32()));
         assert_eq!(
             fills[2],
             (
-                Rect::from_x_y_ranges(b.x_range(), b.top()..=b.top() + 2.0),
-                color.to_color32()
+                Rect::from_x_y_ranges(b.x_range(), b.top()..=b.top() + 22.0),
+                mix(body_c, ink_c, 0.045).to_color32()
             )
         );
-        // Past the frame, body and strip, every fill is a note below the name bar (strip + 0.7 U).
-        let strip = b.top() + 2.0 + 0.7 * 32.0;
-        assert!(fills.len() > 3);
+        assert_eq!(
+            fills[4],
+            (
+                Rect::from_x_y_ranges(b.left()..=b.left() + 3.0, b.y_range()),
+                mix(body_c, ink_c, 0.5).to_color32()
+            )
+        );
+        // Past the frame, body, bar, divider and edge, every fill is a note below the name bar.
+        let bar = b.top() + 22.0;
+        assert!(fills.len() > 5);
         assert!(
-            fills[3..].iter().all(|(r, _)| r.top() >= strip),
+            fills[5..].iter().all(|(r, _)| r.top() >= bar),
             "{fills:?}"
         );
     }
@@ -4941,24 +5015,27 @@ mod tests {
     }
 
     #[test]
-    fn the_name_is_8_pt_in_the_text_colour_below_the_strip_from_5_px_in_centred_in_0_7_u_with_a_middle_ellipsis()
+    fn the_name_is_8_pt_in_the_body_ink_in_its_name_bar_7_pt_in_with_a_middle_ellipsis()
     {
         let m = m1();
         let theme = theme_by_id(0);
-        // 8 pt, from x0 + 5 px, centred in the 0.7 U band below the 2 px strip (103 ..= 125.4).
+        let color = channel_color(synth().channels[1].hue, &theme);
+        let body_c = mix(theme.colors.module_fill, color, 0.82);
+        let ink_c = ink_on(body_c, &theme);
+        // 8 pt, 7 pt in, centred in the 22 pt name bar (101 ..= 123), 3 pt from its top and bottom.
         let (text, at, color, font) = name("Drive : Distortion", 8.0, 0.0).unwrap();
         assert_eq!(text, "Drive : Distortion");
         assert_eq!(
             (color, font),
-            (theme.colors.text.to_color32(), m.font_id(FontSize::Pt8))
+            (ink_c.to_color32(), m.font_id(FontSize::Pt8))
         );
-        assert_eq!(at.left(), 105.0);
-        assert!((at.center().y - 114.2).abs() < 0.01, "{at:?}");
-        // At ppp 2 the 5 px are 2.5 points, from y0 = 100.5, the strip 1 pt tall.
+        assert_eq!(at.left(), 107.0);
+        assert!((at.center().y - 112.0).abs() < 0.01, "{at:?}");
+        // At ppp 2 the 7 pt are 3.5 points, from y0 = 100.5.
         let m2 = Metrics::from_pixels_per_point(2.0, DEFAULT_UI_SCALE);
         let (_, at, _, font) = name_at("Drive : Distortion", 8.0, 0.0, &m2).unwrap();
-        assert_eq!((at.left(), font), (102.5, m2.font_id(FontSize::Pt8)));
-        assert!((at.center().y - 112.7).abs() < 0.01, "{at:?}");
+        assert_eq!((at.left(), font), (103.5, m2.font_id(FontSize::Pt8)));
+        assert!((at.center().y - 111.5).abs() < 0.01, "{at:?}");
         // Too long for x0 + 5 px … x1 − 2 px (8 beats: 249 px): a middle ellipsis keeping the last 5 characters.
         let long = "Cutoff Frequency : Analog Filter Bank";
         let (text, ..) = name(long, 8.0, 0.0).unwrap();
@@ -4974,13 +5051,13 @@ mod tests {
     #[test]
     fn each_loop_repeat_from_the_second_has_a_background_triangle_down_at_its_start() {
         // A 2-beat loop shown 6 beats from 2.5 beats into its content: o = 0.5 beat (wrapped), so repeats 0 … ⌈6.5 / 2⌉
-        // − 1 = 3 start at x 84, 148, 212 and 276; T = y0 + the 2 px strip = 103, 2t = 4.
+        // − 1 = 3 start at x 84, 148, 212 and 276; T = the name bar's bottom = 123, 2t = 4.
         let mut lane = Lane::new(LaneKind::Notes);
         let clip = lane.add_clip(0, 2.0);
         (clip.visible_len_beats, clip.offset_beats) = (6.0, 2.5);
         let bg = theme_by_id(0).colors.background.to_color32();
         let tri = |x: f32| {
-            let points = vec![pos2(x - 4.0, 103.0), pos2(x + 4.0, 103.0), pos2(x, 107.0)];
+            let points = vec![pos2(x - 4.0, 123.0), pos2(x + 4.0, 123.0), pos2(x, 127.0)];
             (points, bg)
         };
         assert_eq!(painted(&lane).2, [tri(148.0), tri(212.0), tri(276.0)]);
@@ -4990,17 +5067,22 @@ mod tests {
     }
 
     #[test]
-    fn a_dimmed_repeat_draws_its_miniature_at_the_lowest_stop_and_nothing_else_differently() {
+    fn a_dimmed_repeat_draws_its_miniature_stepped_back_toward_the_body_and_nothing_else_differently() {
         // The notes of two repeats (x 100 … 228 … 356) by velocity; the body and name as they are.
         let lane = notes_lane(8.0);
-        let (_, stops) = stops();
-        let ink = |v: u8| sample(&stops, f32::from(v) / 255.0).to_color32();
-        let low = stops[0].to_color32();
+        let theme = theme_by_id(0);
+        let color = channel_color(synth().channels[1].hue, &theme);
+        let body_c = mix(theme.colors.module_fill, color, 0.82);
+        let ink_c = ink_on(body_c, &theme);
+        let ink = |v: u8| {
+            mix(body_c, ink_c, 0.35 + 0.65 * f32::from(v) / 255.0).to_color32()
+        };
+        let low = mix(body_c, ink_c, 0.6).to_color32();
         let bright: Vec<Color32> = VELOCITIES.map(ink).to_vec();
         assert!(bright[0] != bright[1] && bright[1] != bright[2]);
         let inks = |look: Look| {
             let (fills, texts, _) = painted_with(&lane, None, look);
-            let inks: Vec<Color32> = fills[2..].iter().map(|f| f.1).collect();
+            let inks: Vec<Color32> = fills[4..].iter().map(|f| f.1).collect();
             (fills[0], texts, inks)
         };
         let (body, texts, all) = inks(Look::default());
@@ -5024,7 +5106,7 @@ mod tests {
     #[test]
     fn a_notes_bar_is_t_tall_at_its_key_over_the_span_plus_2_from_its_start_cut_at_its_repeats_end()
     {
-        // Keys 60 … 64 in the 23.6 px miniature (125.4 ..= 149): p = 23.6 / 6, y = ⌊149 − 2 − (key − 59)·p⌋. Widths:
+        // Keys 60 … 64 in the 26 px miniature (123 ..= 149): p = 26 / 6, y = ⌊149 − 2 − (key − 59)·p⌋. Widths:
         // half a beat (16 px), a tick (2 px at least), and two beats from beat 3, cut at the loop's end (beat 4).
         let mut lane = Lane::new(LaneKind::Notes);
         let clip = lane.add_clip(0, 4.0);
@@ -5039,18 +5121,18 @@ mod tests {
         };
         clip.events = vec![note(0, 0.5, 60), note(128, 0.001, 64), note(384, 2.0, 62)];
         let bars = |x: f32| {
-            [(0.0, 16.0, 143.0), (32.0, 2.0, 127.0), (96.0, 32.0, 135.0)]
+            [(0.0, 16.0, 142.0), (32.0, 2.0, 125.0), (96.0, 32.0, 134.0)]
                 .map(|(dx, w, y)| Rect::from_min_size(pos2(x + dx, y), vec2(w, 2.0)))
         };
         let want = [bars(100.0), bars(228.0)].concat();
-        let got: Vec<Rect> = painted(&lane).0[3..].iter().map(|f| f.0).collect();
+        let got: Vec<Rect> = painted(&lane).0[4..].iter().map(|f| f.0).collect();
         assert_eq!(got, want);
     }
 
     #[test]
     fn a_step_lanes_hits_are_2t_or_a_quarter_beat_wide_keyed_by_pad_and_a_free_grids_by_length() {
-        // Pads 0 and 2: p = 23.6 / 4, y = ⌊147 − (pad + 1)·p⌋. A step lane draws max(2t, ¼ beat): 8 px at 32 points
-        // a beat, 4 px (2t) at 8. The 2 px top strip is a Rect of the same height, so it is filtered out by its top.
+        // Pads 0 and 2: p = 26 / 4, y = ⌊147 − (pad + 1)·p⌋. A step lane draws max(2t, ¼ beat): 8 px at 32 points
+        // a beat, 4 px (2t) at 8. Only the drum bars are 2.0 tall (the name bar is 22, the divider 1 px, the edge 60).
         let mut lane = Lane::new(LaneKind::Drums);
         let clip = lane.add_clip(0, 4.0);
         let hit = |pos, pad| Event::Drum {
@@ -5073,9 +5155,7 @@ mod tests {
             (shapes.into_iter())
                 .filter_map(|s| match s {
                     egui::Shape::Rect(r)
-                        if r.rect.height() == 2.0
-                            && b.contains_rect(r.rect)
-                            && r.rect.top() > b.top() =>
+                        if r.rect.height() == 2.0 && b.contains_rect(r.rect) =>
                     {
                         Some(r.rect)
                     }
@@ -5087,17 +5167,17 @@ mod tests {
         assert_eq!(lane.grid, DrumGrid::Steps);
         assert_eq!(
             bars(&lane, 32.0),
-            [bar(100.0, 141.0, 8.0), bar(132.0, 127.0, 8.0)]
+            [bar(100.0, 140.0, 8.0), bar(132.0, 127.0, 8.0)]
         );
         assert_eq!(
             bars(&lane, 8.0),
-            [bar(100.0, 141.0, 4.0), bar(108.0, 127.0, 4.0)]
+            [bar(100.0, 140.0, 4.0), bar(108.0, 127.0, 4.0)]
         );
         // A free-grid lane: its length, at least 2 px.
         lane.grid = DrumGrid::Notes;
         assert_eq!(
             bars(&lane, 32.0),
-            [bar(100.0, 141.0, 2.0), bar(132.0, 127.0, 2.0)]
+            [bar(100.0, 140.0, 2.0), bar(132.0, 127.0, 2.0)]
         );
     }
 
@@ -5252,9 +5332,9 @@ mod tests {
             miniature_fills(clip.clone(), area, area, axis, m).map(|f| f.len()),
             Some(0)
         );
-        // Nor repeats: no triangles, no notes — only the body and its top strip.
+        // Nor repeats: no triangles, no notes — only the body, its name bar, its divider and its leading edge.
         let (fills, _, paths) = painted(&lane);
-        assert_eq!((fills.len(), paths.len()), (2, 0));
+        assert_eq!((fills.len(), paths.len()), (4, 0));
         // A loop under a tick is no loop: nothing to unlink.
         let clip = &mut lane.clips[0];
         clip.loop_len_beats = 1e-9;
@@ -5262,10 +5342,13 @@ mod tests {
     }
 
     #[test]
-    fn an_audio_clip_is_named_after_its_sample_and_draws_its_waveform_a_column_a_pixel_at_0_8() {
-        // The clip's name is the file's; the audio editor's waveform routine over the miniature (125.4 ..= 149), in
-        // the tint at 0.8, at stop 0 when dimmed. 64 frames a beat, 32 points a beat: two frames a column.
-        let (_, stops) = stops();
+    fn an_audio_clip_is_named_after_its_sample_and_draws_its_waveform_a_column_a_pixel_in_its_body_ink() {
+        // The clip's name is the file's; the audio editor's waveform routine over the miniature (123 ..= 149), in
+        // the body's readable ink, stepped back when dimmed. 64 frames a beat, 32 points a beat: two frames a column.
+        let theme = theme_by_id(0);
+        let color = channel_color(synth().channels[1].hue, &theme);
+        let body_c = mix(theme.colors.module_fill, color, 0.82);
+        let ink_c = ink_on(body_c, &theme);
         let mut lane = Lane::new(LaneKind::Audio);
         lane.add_clip(0, 2.0).file.sample = Some(Box::new(crate::song::SamplerSlot {
             name: "Loop 01".into(),
@@ -5298,7 +5381,7 @@ mod tests {
                 .collect();
             (cols, texts)
         };
-        let area = Rect::from_x_y_ranges(0.0..=1.0, 101.0 + 2.0 + 0.7 * 32.0..=149.0);
+        let area = Rect::from_x_y_ranges(0.0..=1.0, 101.0 + 22.0..=149.0);
         let [(centre, scale)] = wave_rows(area, false)[..] else {
             panic!()
         };
@@ -5309,7 +5392,7 @@ mod tests {
                 audio_editor::column_span(-0.25, 0.25, centre, scale, 1.0),
             )
         };
-        let ink = sample(&stops, 0.8).to_color32();
+        let ink = ink_c.to_color32();
         let plain = Look::default();
         // 64 columns, x 100 … 163.
         let (cols, _) = columns(&lane, false, plain, ink);
@@ -5326,26 +5409,24 @@ mod tests {
         let (cols, texts) = columns(&lane, false, plain, ink);
         assert_eq!(
             texts,
-            [(
-                "Loop 01".to_owned(),
-                theme_by_id(0).colors.text.to_color32()
-            )]
+            [("Loop 01".to_owned(), ink_c.to_color32())]
         );
         assert_eq!(cols.len(), 128);
         assert_eq!(
             (cols[63], cols[64], cols[96]),
             (soft(163.0), loud(164.0), soft(196.0))
         );
-        // Dimmed: stop 0.
+        // Dimmed: stepped back toward the body.
         let dimmed = Look {
             dimmed: true,
             ..plain
         };
-        let (cols, _) = columns(&lane, false, dimmed, stops[0].to_color32());
+        let (cols, _) = columns(&lane, false, dimmed, mix(body_c, ink_c, 0.6).to_color32());
         assert_eq!(cols.len(), 128);
-        // No sample to draw: the name alone; no name: the channel's. The body and its top strip still paint.
+        // No sample to draw: the name alone; no name: the channel's. The body, its name bar, its divider and its
+        // leading edge still paint.
         let (fills, texts, _) = painted(&lane);
-        assert_eq!((fills.len(), texts.len()), (2, 1));
+        assert_eq!((fills.len(), texts.len()), (4, 1));
         lane.clips[0].file.sample = None;
         assert_eq!(painted(&lane).1[0].0, synth().channels[1].name);
     }
@@ -5373,12 +5454,15 @@ mod tests {
         };
         let mut lane = Lane::new(LaneKind::Audio);
         lane.add_clip(0, 2.0).file.sample = Some(Box::default());
-        let ink = sample(&stops().1, CURVE_TINT).to_color32();
+        let theme = theme_by_id(0);
+        let color = channel_color(synth().channels[1].hue, &theme);
+        let body_c = mix(theme.colors.module_fill, color, 0.82);
+        let ink = ink_on(body_c, &theme).to_color32();
         let quads = wave_quads(&lane, (&source, wave), Look::default());
         let cols: Vec<_> = (quads.iter().filter(|f| f.1 == ink))
             .map(|(r, _)| r.y_range())
             .collect();
-        let area = Rect::from_x_y_ranges(0.0..=1.0, 101.0 + 2.0 + 0.7 * 32.0..=149.0);
+        let area = Rect::from_x_y_ranges(0.0..=1.0, 101.0 + 22.0..=149.0);
         let (centre, scale) = wave_rows(area, false)[0];
         assert_eq!(
             cols,
@@ -5408,29 +5492,33 @@ mod tests {
     fn an_automation_clip_is_a_stepped_area_from_each_point_to_the_next_under_its_lane_name() {
         let lane = automation_lane("Drive : Distortion", "");
         let (fills, texts, _) = painted(&lane);
-        let (_, stops) = stops();
+        let theme = theme_by_id(0);
+        let color = channel_color(synth().channels[1].hue, &theme);
+        let body_c = mix(theme.colors.module_fill, color, 0.82);
+        let ink_c = ink_on(body_c, &theme);
         assert_eq!(
             texts,
-            [(
-                "Drive : Distortion".to_owned(),
-                theme_by_id(0).colors.text.to_color32()
-            )]
+            [("Drive : Distortion".to_owned(), ink_c.to_color32())]
         );
-        // In the miniature (125.4 ..= 149, 23.6 tall), a value v's box runs from 149 − 1 − ⌊23.6·v⌋ down to 149: from
-        // each point to the next, the last a pixel wide; each pass from its start. In the tint at 0.8.
-        let ink = sample(&stops, 0.8).to_color32();
+        // In the miniature (123 ..= 149, 26 tall), a value v's box runs from 149 − 1 − ⌊26·v⌋ down to 149: from
+        // each point to the next, the last a pixel wide; each pass from its start. In the body's readable ink.
+        let ink = ink_c.to_color32();
         let boxes = |x: f32| {
-            [(0.0, 64.0, 148.0), (64.0, 96.0, 125.0), (96.0, 97.0, 137.0)]
+            [(0.0, 64.0, 148.0), (64.0, 96.0, 122.0), (96.0, 97.0, 135.0)]
                 .map(|(a, b, top)| (Rect::from_x_y_ranges(x + a..=x + b, top..=149.0), ink))
         };
-        assert_eq!(fills[3..], [boxes(100.0), boxes(228.0)].concat());
-        // Dimmed: the same area at the lowest stop.
+        assert_eq!(fills[4..], [boxes(100.0), boxes(228.0)].concat());
+        // Dimmed: the same area stepped back toward the body.
         let dimmed = Look {
             dimmed: true,
             ..Look::default()
         };
         let (fills, ..) = painted_with(&lane, None, dimmed);
-        assert!(fills[3..].iter().all(|f| f.1 == stops[0].to_color32()));
+        assert!(
+            fills[4..]
+                .iter()
+                .all(|f| f.1 == mix(body_c, ink_c, 0.6).to_color32())
+        );
     }
 
     #[test]
