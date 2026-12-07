@@ -2130,6 +2130,129 @@ fn take_and_linked_marks_round_trip_through_flm_and_default_ones_write_the_same_
     assert_eq!(crate::flm::write(&song).unwrap(), plain);
 }
 
+fn note(pos: u32, key: u8) -> Event {
+    Event::Note {
+        pos,
+        len_beats: 1.0,
+        key,
+        velocity: Event::DEFAULT_VELOCITY,
+        pan: Event::DEFAULT_PAN,
+        slide: false,
+    }
+}
+
+/// Two clips on one lane holding the same two notes, both linked, their materials computed as a load
+/// computes them.
+fn linked_pair() -> Song {
+    let mut song = Song::default();
+    song.add_channel(ChannelKind::Synth(SynthKind::MiniSynth));
+    let notes = vec![note(0, 60), note(2 * PPQ, 64)];
+    for start in [0, 8 * PPQ] {
+        let clip = song.channels[1].lanes[0].add_clip(start, 4.0);
+        clip.events = notes.clone();
+        clip.file.linked = true;
+        let material = clip.material();
+        clip.file.material = material;
+    }
+    song
+}
+
+#[test]
+fn material_is_the_same_for_the_same_content_and_moves_with_an_event() {
+    let song = linked_pair();
+    let (a, b) = (
+        &song.channels[1].lanes[0].clips[0],
+        &song.channels[1].lanes[0].clips[1],
+    );
+    assert_eq!(a.material(), a.file.material);
+    assert_eq!(a.file.material, b.file.material);
+    assert_ne!(a.file.material, 0);
+    // Placement is not content: moving, muting or taking a clip changes no material.
+    let mut moved = a.clone();
+    (moved.start_tick, moved.muted) = (16 * PPQ, true);
+    moved.file.take = Some(3);
+    assert_eq!(moved.material(), a.file.material);
+    // An event is: one note's key.
+    let mut changed = a.clone();
+    changed.events[1] = note(2 * PPQ, 65);
+    assert_ne!(changed.material(), a.file.material);
+    // So is the loop length.
+    let mut looped = a.clone();
+    looped.loop_len_beats = 8.0;
+    assert_ne!(looped.material(), a.file.material);
+}
+
+#[test]
+fn a_linked_clips_event_edit_reaches_the_copy_with_the_same_material() {
+    let mut song = linked_pair();
+    // A third clip holds the same notes but is not linked, and a fourth is linked but holds other notes:
+    // neither takes the edit.
+    let notes = song.channels[1].lanes[0].clips[0].events.clone();
+    let twin = song.channels[1].lanes[0].add_clip(16 * PPQ, 4.0);
+    twin.events = notes;
+    let material = twin.material();
+    twin.file.material = material;
+    let other = song.channels[1].lanes[0].add_clip(24 * PPQ, 4.0);
+    other.events = vec![note(0, 60)];
+    other.file.linked = true;
+    let material = other.material();
+    other.file.material = material;
+    // The edit: a note past the loop, so the loop grows with it.
+    {
+        let clip = &mut song.channels[1].lanes[0].clips[0];
+        clip.events.push(note(6 * PPQ, 67));
+        clip.fit_loop(4);
+    }
+    assert_eq!(song.channels[1].lanes[0].clips[0].loop_len_beats, 8.0);
+    assert!(song.propagate_linked_edits());
+    let lane = &song.channels[1].lanes[0];
+    assert_eq!(lane.clips[1].events, lane.clips[0].events);
+    assert_eq!(lane.clips[1].loop_len_beats, 8.0);
+    assert_eq!(lane.clips[1].file.material, lane.clips[0].file.material);
+    assert_eq!(lane.clips[2].events.len(), 2, "the unlinked twin keeps its own");
+    assert_eq!(lane.clips[3].events.len(), 1, "other content keeps its own");
+    // Placement stays each copy's own.
+    assert_eq!(lane.clips[1].start_tick, 8 * PPQ);
+    // A second call is a no-op: no endless propagation.
+    assert!(!song.propagate_linked_edits());
+}
+
+#[test]
+fn a_mute_or_a_move_of_a_linked_clip_propagates_nothing() {
+    let mut song = linked_pair();
+    let clip = &mut song.channels[1].lanes[0].clips[0];
+    (clip.muted, clip.start_tick) = (true, 4 * PPQ);
+    assert!(!song.propagate_linked_edits());
+    assert!(!song.channels[1].lanes[0].clips[1].muted);
+    assert_eq!(song.channels[1].lanes[0].clips[1].start_tick, 8 * PPQ);
+}
+
+#[test]
+fn a_duplicate_of_a_linked_clip_keeps_its_link_and_its_material() {
+    let song = linked_pair();
+    let clip = &song.channels[1].lanes[0].clips[0];
+    let copy = clip.clone();
+    assert_eq!(
+        (copy.file.linked, copy.file.material),
+        (true, clip.file.material)
+    );
+    // `copy_clip` and `copy_clips` (`crate::ui::clips`) duplicate by cloning the clip, so the copy they
+    // make carries both.
+}
+
+#[test]
+fn a_linked_clips_material_is_computed_on_load_and_its_edit_still_propagates() {
+    let song = linked_pair();
+    let mut read = crate::flm::read(&crate::flm::write(&song).unwrap()).unwrap();
+    let clips = &read.channels[1].lanes[0].clips;
+    assert_eq!(clips[0].file.material, clips[1].file.material);
+    assert_ne!(clips[0].file.material, 0);
+    read.channels[1].lanes[0].clips[0].events[1] = note(2 * PPQ, 65);
+    assert!(read.propagate_linked_edits());
+    let clips = &read.channels[1].lanes[0].clips;
+    assert_eq!(clips[1].events[1], note(2 * PPQ, 65));
+}
+
 #[test]
 fn shaped_automation_segments_round_trip_through_flm_and_default_ones_write_the_same_bytes() {
     use super::points::{self, Point, PointKey, Shape, ShapeKind};
@@ -2256,4 +2379,26 @@ fn the_tag_fields_are_saved_apart_and_a_song_with_none_writes_as_before() {
     assert_eq!(crate::flm::read(&bytes).unwrap().file.meta, song.file.meta);
     song.file.meta = MetaState::default();
     assert_eq!(crate::flm::write(&song).unwrap(), before);
+}
+
+#[test]
+fn fade_bends_round_trip_through_flm_and_default_ones_write_the_same_bytes() {
+    let mut song = Song::default();
+    song.add_channel(ChannelKind::Synth(SynthKind::MiniSynth));
+    song.channels[1].lanes[0].add_clip(0, 4.0);
+    fn clip(song: &mut Song) -> &mut Clip {
+        &mut song.channels[1].lanes[0].clips[0]
+    }
+    let plain = crate::flm::write(&song).unwrap();
+    assert!(!plain.windows(4).any(|w| w == b"HDFd"));
+    clip(&mut song).file.fade_curves = [0.5, -0.25];
+    let bytes = crate::flm::write(&song).unwrap();
+    assert_eq!(bytes.windows(4).filter(|w| *w == b"HDFd").count(), 1);
+    let read = crate::flm::read(&bytes).unwrap();
+    let back = &read.channels[1].lanes[0].clips[0].file;
+    assert_eq!(back.fade_curves, [0.5, -0.25]);
+    assert_eq!(back.fade_shapes, [FadeShape::Linear, FadeShape::Linear]);
+    // Back to defaults: the bytes as before.
+    clip(&mut song).file.fade_curves = [0.0; 2];
+    assert_eq!(crate::flm::write(&song).unwrap(), plain);
 }

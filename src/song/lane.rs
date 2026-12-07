@@ -1,5 +1,7 @@
 //! Sequencer lanes (`TRKH`), their clips (`CLIP`) and decoded events (`EVN2`).
 
+use std::hash::{Hash, Hasher};
+
 use super::PPQ;
 use super::file::{ClipFileState, LaneFileState};
 
@@ -148,6 +150,8 @@ impl Lane {
             muted: false,
             file,
         });
+        let material = self.clips.last().expect("just pushed").material();
+        self.clips.last_mut().expect("just pushed").file.material = material;
         self.clips.last_mut().expect("just pushed")
     }
 }
@@ -229,6 +233,94 @@ impl Clip {
             need = need.max(doubled(4.0, (4.0 * source).trunc() / 4.0));
         }
         self.loop_len_beats = need;
+    }
+
+    /// The clip's content key ([`ClipFileState::material`]): what it holds — its events, loop length, source
+    /// length, sample and segment/fade shapes — hashed with the standard hasher, as Suhina's `material_key`
+    /// hashes a content's lanes, scale and length (`crates/ui/src/arrangement/timeline.rs`). Two clips with
+    /// the same material hold the same content, so they can share edits; placement is not in it (the start
+    /// tick, offset, visible length, mute and take stay each copy's own). 0 is no material yet, never a
+    /// computed one. `Event` has no `Hash`, so each variant's fields are hashed in order, the floats as
+    /// bits. The hasher is the standard one, whose algorithm is not promised across Rust releases: the
+    /// material is recomputed on load and never stored in the file, so a toolchain change only recomputes
+    /// it.
+    pub fn material(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for event in &self.events {
+            match *event {
+                Event::Note {
+                    pos,
+                    len_beats,
+                    key,
+                    velocity,
+                    pan,
+                    slide,
+                } => {
+                    0u8.hash(&mut hasher);
+                    pos.hash(&mut hasher);
+                    len_beats.to_bits().hash(&mut hasher);
+                    key.hash(&mut hasher);
+                    velocity.hash(&mut hasher);
+                    pan.hash(&mut hasher);
+                    slide.hash(&mut hasher);
+                }
+                Event::Drum {
+                    pos,
+                    len_beats,
+                    pad,
+                    velocity,
+                    pan,
+                    value,
+                    repeat,
+                } => {
+                    1u8.hash(&mut hasher);
+                    pos.hash(&mut hasher);
+                    len_beats.to_bits().hash(&mut hasher);
+                    pad.hash(&mut hasher);
+                    velocity.hash(&mut hasher);
+                    pan.hash(&mut hasher);
+                    value.hash(&mut hasher);
+                    repeat.hash(&mut hasher);
+                }
+                Event::Automation {
+                    pos,
+                    value,
+                    control,
+                } => {
+                    2u8.hash(&mut hasher);
+                    pos.hash(&mut hasher);
+                    value.to_bits().hash(&mut hasher);
+                    control.hash(&mut hasher);
+                }
+                Event::Envelope {
+                    pos,
+                    env_param,
+                    value,
+                    control,
+                } => {
+                    3u8.hash(&mut hasher);
+                    pos.hash(&mut hasher);
+                    env_param.hash(&mut hasher);
+                    value.to_bits().hash(&mut hasher);
+                    control.hash(&mut hasher);
+                }
+            }
+        }
+        self.loop_len_beats.to_bits().hash(&mut hasher);
+        self.file.source_len_beats.to_bits().hash(&mut hasher);
+        if let Some(sample) = &self.file.sample {
+            sample.file.path.hash(&mut hasher);
+        }
+        self.file.shapes.hash(&mut hasher);
+        self.file.fade_shapes[0].index().hash(&mut hasher);
+        self.file.fade_shapes[1].index().hash(&mut hasher);
+        let hash = hasher.finish();
+        // 0 is no material yet: a computed hash never is.
+        if hash == 0 {
+            1
+        } else {
+            hash
+        }
     }
 
     /// Ticks from the clip start to the first play of content position `pos`: `(pos − offset) mod loop`.

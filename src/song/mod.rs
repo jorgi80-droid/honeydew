@@ -285,6 +285,76 @@ impl Song {
         self.channels.get_mut(index)
     }
 
+    /// Carries a linked clip's content edit to its linked copies: every other linked clip in the song whose
+    /// material is the edited clip's material before the edit takes the edited clip's events, loop length,
+    /// automation shapes and fade shapes, and its new material. Returns whether any copy changed.
+    ///
+    /// How it knows a clip was edited: a linked clip's stored material ([`Clip::material`]) no longer
+    /// matches the material its content now hashes to. A linked clip whose stored material is 0 (never
+    /// computed: a clip built by hand, or merged in) only gets its material computed, and neither sends nor
+    /// receives an edit. A changed source never takes another source's content, so two copies edited in one
+    /// call keep their own edits and the first source wins the plain copies. Placement is never carried:
+    /// the start tick, offset, visible length, mute and take stay each copy's own, so a drag, resize or
+    /// trim of one copy never moves another. It never re-triggers itself: it writes the copies directly,
+    /// and a second call finds every material fresh and does nothing.
+    ///
+    /// The app calls this from its song-edited funnel before the undo step is recorded, so the copies
+    /// change in the same undo step as the edit. Edits that bypass that funnel (an audio recording's
+    /// clips, a control-surface import) only reach the copies on the next edit that goes through it.
+    pub fn propagate_linked_edits(&mut self) -> bool {
+        // (place, material before the edit, new material, the edited clip): the linked clips whose content
+        // changed since their material was computed. Their stored material is refreshed at once.
+        let mut sources: Vec<((usize, usize, usize), u64, u64, Clip)> = Vec::new();
+        for (ch, channel) in self.channels.iter_mut().enumerate() {
+            for (li, lane) in channel.lanes.iter_mut().enumerate() {
+                for (index, clip) in lane.clips.iter_mut().enumerate() {
+                    if !clip.file.linked {
+                        continue;
+                    }
+                    let live = clip.material();
+                    if clip.file.material == 0 {
+                        clip.file.material = live;
+                    } else if live != clip.file.material {
+                        sources.push(((ch, li, index), clip.file.material, live, clip.clone()));
+                        clip.file.material = live;
+                    }
+                }
+            }
+        }
+        if sources.is_empty() {
+            return false;
+        }
+        let source_at: Vec<(usize, usize, usize)> =
+            sources.iter().map(|(at, _, _, _)| *at).collect();
+        let mut carried: Vec<(usize, usize, usize)> = Vec::new();
+        let mut changed = false;
+        for (at, before, live, source) in &sources {
+            for (ch, channel) in self.channels.iter_mut().enumerate() {
+                for (li, lane) in channel.lanes.iter_mut().enumerate() {
+                    for (index, clip) in lane.clips.iter_mut().enumerate() {
+                        let here = (ch, li, index);
+                        if here == *at || source_at.contains(&here) || carried.contains(&here) {
+                            continue;
+                        }
+                        if !clip.file.linked || clip.file.material != *before {
+                            continue;
+                        }
+                        clip.events.clone_from(&source.events);
+                        clip.loop_len_beats = source.loop_len_beats;
+                        clip.file.shapes.clone_from(&source.file.shapes);
+                        clip.file.fade_shapes = source.file.fade_shapes;
+                        // The events changed, so bytes kept from the file no longer encode them.
+                        clip.file.raw_events = Raw::default();
+                        clip.file.material = *live;
+                        carried.push(here);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     /// The module `instance_id` in the rack of channel `channel`.
     pub fn find_module(&self, channel: usize, instance_id: i32) -> Option<&ModuleInstance> {
         self.channels.get(channel)?.rack.get(instance_id)

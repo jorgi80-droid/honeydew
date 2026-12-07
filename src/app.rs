@@ -704,6 +704,11 @@ impl HoneydewApp {
     ///   state but the clipboard, the clip selection and the timeline scroll (they belong to the old song), selects
     ///   the first channel after the master, stops the transport and rebuilds.
     fn song_edited(&mut self, edit: SongEdit, tick: u64) {
+        // A linked clip's content edit reaches its linked copies before the undo step is recorded, so the
+        // copies change in the same step as the edit. A whole new or restored song has nothing to carry.
+        if edit != SongEdit::Replaced && edit != SongEdit::Restored {
+            self.song.propagate_linked_edits();
+        }
         if edit != SongEdit::Replaced {
             self.rekey(&[]);
             self.count_time();

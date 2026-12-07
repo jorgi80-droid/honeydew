@@ -43,8 +43,11 @@ fn lane_views(lane: &mut Lane, from: &Lane) {
             .find(|c| c.id == clip.id)
             .map_or(&default, |c| &c.file);
         let to = &mut clip.file;
+        // `take`, `linked`, `fade_shapes` and `material` stay with the shared clip, as `shapes` does: they are
+        // the clip's content and its content key, not a person's view of it.
         local_fields!(ClipFileState, to, old; zoom;
-            source_len_beats, sample, unknown_chunks, header_extra, raw_events, shapes);
+            source_len_beats, sample, unknown_chunks, header_extra, raw_events, shapes,
+            take, linked, fade_shapes, material);
     }
 }
 

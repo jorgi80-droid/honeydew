@@ -508,6 +508,9 @@ impl Reader {
             if clip.loop_ticks().is_none() {
                 clip.fit_loop(bar);
             }
+            // The material is derived, never stored in the file, so it is computed here (after the fit, which
+            // may have moved the loop length): an old file's clips get one too.
+            clip.file.material = clip.material();
         }
         Ok(song)
     }
@@ -1140,6 +1143,7 @@ impl Reader {
                 b"HDFd" => {
                     self.charge(2 * child.payload.len(), &child.path)?;
                     clip.file.fade_shapes = fade_shapes(child.payload);
+                    clip.file.fade_curves = fade_curves(child.payload);
                 }
                 // Honeydew's take/link marks: 2 bytes, linked then the take number (0 = none). A reader that does
                 // not know it skips it as an unknown chunk, so old files and old readers are unaffected.
@@ -1185,8 +1189,9 @@ fn shapes(payload: &[u8]) -> Vec<(u32, Shape)> {
     shapes
 }
 
-/// An `HDFd` (`flm::write`): 2 bytes, the fade-in and fade-out shapes as indices into
-/// [`FadeShape::ALL`]; a short payload or an unknown index is the straight line.
+/// An `HDFd` (`flm::write`): the fade-in and fade-out shapes as indices into [`FadeShape::ALL`], then the bends
+/// as i16 thousandths (−1000 … 1000, [`fade_curves`]); a short payload — an old file's 2 bytes — or an unknown
+/// index is the straight line, unbent.
 fn fade_shapes(payload: &[u8]) -> [FadeShape; 2] {
     let shape = |i: usize| {
         payload
@@ -1195,6 +1200,18 @@ fn fade_shapes(payload: &[u8]) -> [FadeShape; 2] {
             .unwrap_or_default()
     };
     [shape(0), shape(1)]
+}
+
+/// The bends of an `HDFd`: the i16 thousandths after the shapes, −1 … +1; a short payload (an old file's 2 bytes)
+/// is 0, a stored thousandth past ±1000 clamps to ±1.
+fn fade_curves(payload: &[u8]) -> [f64; 2] {
+    let bend = |i: usize| {
+        let at = 2 + 2 * i;
+        payload.get(at..at + 2).map_or(0.0, |b| {
+            f64::from(i16::from_le_bytes([b[0], b[1]])).clamp(-1000.0, 1000.0) / 1000.0
+        })
+    };
+    [bend(0), bend(1)]
 }
 
 /// `HEAD`; returns @354, the next channel id, `None` when absent (legacy routing).
@@ -1554,5 +1571,25 @@ fn settle_routing(channels: &mut [Channel], last_send_bus: &mut i32) {
         .collect();
     for channel in channels.iter_mut() {
         channel.output_bus = crate::song::output_bus(&channel.file.sends, &buses);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_hdfd_reads_its_bends_and_an_old_two_byte_one_reads_unbent() {
+        // [in shape, out shape, in bend, out bend] as i16 thousandths, little-endian.
+        assert_eq!(
+            fade_curves(&[0, 0, 0xE8, 0x03, 0x18, 0xFC]),
+            [1.0, -1.0]
+        );
+        assert_eq!(fade_curves(&[0, 0, 0xF4, 0x01, 0, 0]), [0.5, 0.0]);
+        // An old file's 2-byte `HDFd`: both bends 0; a half-written one keeps the bend it has.
+        assert_eq!(fade_curves(&[0, 0]), [0.0, 0.0]);
+        assert_eq!(fade_curves(&[0, 0, 0xF4, 0x01]), [0.5, 0.0]);
+        // A stored thousandth past ±1000 clamps, it does not wrap.
+        assert_eq!(fade_curves(&[0, 0, 0xD0, 0x07, 0x30, 0xF8]), [1.0, -1.0]);
     }
 }

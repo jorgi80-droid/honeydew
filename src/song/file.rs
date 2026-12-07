@@ -552,8 +552,8 @@ impl FadeShape {
 
 /// How one fade rises: a shape, bent by `curve` (−1 … +1, 0 the shape exactly). The gain is
 /// `shape(t)^(4^(−curve))`, except cosine's exponential tension: + starts faster, − slower.
-/// (Suhina's `FadeCurve`, `crates/model/src/lib.rs`.) Honeydew stores no bend yet: the curve handle is drawn but
-/// not dragged, so every stored curve is 0 and `gain` is the shape exactly.
+/// (Suhina's `FadeCurve`, `crates/model/src/lib.rs`.) Honeydew stores the bend per fade in `HDFd`
+/// ([`ClipFileState::fade_curves`]); the curve handle's drag sets it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FadeCurve {
     pub shape: FadeShape,
@@ -636,14 +636,24 @@ pub struct ClipFileState {
     /// tick of its point (sorted, one per tick: the last point at a tick starts the segment that has a length).
     pub shapes: Vec<(u32, honeydew_audio::automation::Shape)>,
     /// `HDLk` (Honeydew's own): the number of the take this clip was comped from, from 1; `None` = not a comp part.
-    /// Honeydew has no comping yet, so nothing sets this — the take mark only shows once a take is set.
+    /// Set by the playlist's `More...` `Set take...` / `Clear take`; Honeydew has no comping yet, so the take mark
+    /// is only a mark — nothing records or lanes takes.
     pub take: Option<u32>,
     /// `HDLk` (Honeydew's own): a linked copy — its content is shared with another clip. Set by the playlist's
-    /// `More...` Link / Unlink; edits to one copy do not yet reach the other.
+    /// `More...` Link / Unlink; an edit of one copy reaches the others ([`super::Song::propagate_linked_edits`]).
     pub linked: bool,
+    /// What the clip's content holds ([`super::Clip::material`], Suhina's `material`, `crates/ui/src/arrangement/
+    /// timeline.rs`): a hash of its events, loop length, source length, sample and segment/fade shapes, so clips
+    /// that hold the same content can be offered Link and share edits. 0 is no material yet (a clip whose
+    /// material was never computed); a computed material never is. Derived, not stored in the file: the reader
+    /// computes it on load, so an old file's clips get one too.
+    pub material: u64,
     /// `HDFd` (Honeydew's own): an audio clip's fade shapes, [in, out] ([`FadeShape`]); `Linear` is the straight
-    /// line the fades drew before, and a clip with both `Linear` writes no `HDFd`.
+    /// line the fades drew before, and a clip with both `Linear` and both bends 0 writes no `HDFd`.
     pub fade_shapes: [FadeShape; 2],
+    /// `HDFd` (Honeydew's own): an audio clip's fade bends, [in, out], −1 … +1 (0 the shape exactly,
+    /// [`FadeCurve`]); a clip with both 0 writes no bend.
+    pub fade_curves: [f64; 2],
 }
 
 impl Default for ClipFileState {
@@ -658,7 +668,9 @@ impl Default for ClipFileState {
             shapes: Vec::new(),
             take: None,
             linked: false,
+            material: 0,
             fade_shapes: [FadeShape::default(); 2],
+            fade_curves: [0.0; 2],
         }
     }
 }

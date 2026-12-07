@@ -610,13 +610,17 @@ fn write_clip(
             Ok(())
         })?;
     }
-    // Honeydew's fade shapes, neither the straight line: an `HDFd`, which a reader that does not know it skips as an
-    // unknown chunk (and draws the fades as lines). Two bytes, the fade-in and fade-out shapes as indices into
-    // [`FadeShape::ALL`].
-    if clip.file.fade_shapes != [FadeShape::default(); 2] {
+    // Honeydew's fade shapes and bends, neither the straight line nor unbent: an `HDFd`, which a reader that does
+    // not know it skips as an unknown chunk (and draws the fades as lines). Two bytes, the fade-in and fade-out
+    // shapes as indices into [`FadeShape::ALL`], then the bends as i16 thousandths. An old reader reads only the
+    // shapes, an old file's 2-byte `HDFd` reads as unbent.
+    if clip.file.fade_shapes != [FadeShape::default(); 2] || clip.file.fade_curves != [0.0; 2] {
         writer.chunk(*b"HDFd", |writer| {
             for shape in clip.file.fade_shapes {
                 writer.u8(shape.index())?;
+            }
+            for curve in clip.file.fade_curves {
+                writer.i16((curve.clamp(-1.0, 1.0) * 1000.0).round() as i16)?;
             }
             Ok(())
         })?;

@@ -30,7 +30,8 @@
 //!   space shows the menu there too.
 //! - A move from a fade handle at the selected audio clip's top corner drags its fade (a Honeydew addition, #216; its zone
 //!   reaches over the track above and comes before the clip's body and handles, [`fades`]). A right click on a fade
-//!   handle opens that fade's shape menu ([`Clips::fade_menu`]).
+//!   handle opens that fade's shape menu ([`Clips::fade_menu`]). A move from a fade's curve handle, the dot half-way
+//!   along it, bends its curve up or down.
 
 use std::borrow::Cow;
 
@@ -186,20 +187,29 @@ const ARROW_MIX: f32 = 0.7;
 const HOVER: f32 = 1.05;
 /// Clip boxes' corner radius, in U: 2 pt at the default scale (Suhina's clip radius).
 pub(crate) const CORNER: f32 = 0.0625;
-/// A clip's name height in FLM style, in points: the name sits directly on the body at the top (3 pt margin + 12 pt
-/// text + 1 pt gap), and the content starts below it. FLM has no name bar.
+/// A clip's name height, in points: the name sits directly on the body at the top (3 pt margin + 12 pt
+/// text + 1 pt gap), and the content starts below it. There is no name bar.
 const NAME_TOP_H: f32 = 16.0;
 /// The size of a muted clip's mark, in points (Suhina's paint_clip MUTE_MARK).
 const MUTE_MARK: f32 = 9.0;
-/// A MIDI note bar's height, in points: fixed, never scaled with U (FLM draws its notes as thick bars, ~10 px on a
-/// ~232 px clip — bold, not Suhina's 2 pt hairlines).
-const NOTE_H: f32 = 4.0;
+/// A MIDI note line's height, in points: fixed, never scaled with U (Suhina's 2 px lines in the
+/// track colour, one row per used pitch).
+const NOTE_H: f32 = 2.0;
+/// A note row shorter than this, in points, is too crowded to read: [`notes`] draws no notes at all.
+const NOTE_MIN_ROW_H: f32 = 3.0;
+/// A clip under this height, in points, shows its name alone — no notes, waveform, seams or other
+/// content.
+const MIN_CONTENT_H: f32 = 36.0;
+/// A clip's top strip height, in points (Suhina's arrangement spec: a 2 px strip in the track
+/// colour across the clip's top edge).
+const STRIP_H: f32 = 2.0;
 /// A muted clip's body (Suhina's muted_clip_gray): the base sheet's `arrangement clip[muted]`.
 const MUTED_BODY: Rgba = Rgba::hex(0xA9A6A0);
 /// The same, while the muted clip is selected.
 const MUTED_BODY_SELECTED: Rgba = Rgba::hex(0xBDBAB4);
-/// A clip name's inset from its box's left edge, and its right edge's, in points (Suhina's name rect).
-const NAME_LEFT_PT: f32 = 7.0;
+/// A clip name's inset from its box's left edge, and its right edge's, in points (Suhina's name rect:
+/// 4 pt in from the left).
+const NAME_LEFT_PT: f32 = 4.0;
 const NAME_RIGHT_PT: f32 = 5.0;
 /// The selection fill: `text` at α 0.15 + 0.05·cos(2π·p), p advancing this much a drawn frame (an 80-frame cycle).
 const PULSE: [f32; 3] = [0.15, 0.05, 0.0125];
@@ -366,6 +376,8 @@ pub struct Clips {
     pub(crate) marked: Vec<ClipRef>,
     /// A fade handle's drag ([`fades`]).
     fade: Option<fades::FadeDrag>,
+    /// A fade curve handle's drag ([`fades`]).
+    curve: Option<fades::CurveDrag>,
     /// The fade shape menu: the clip and fade a right click on a fade handle's zone opened it for, at the pointer
     /// ([`Self::fade_menu`]).
     fade_menu: Option<(ClipRef, fades::Side, Pos2)>,
@@ -434,6 +446,8 @@ struct Touch {
     menu: Option<(usize, usize, f64)>,
     /// It landed on that fade handle's zone of the clip ([`fades::hit`]).
     fade: Option<fades::Side>,
+    /// It landed on that fade's curve handle ([`fades::curve_hit`]).
+    curve: Option<fades::CurvePress>,
 }
 
 #[derive(Clone)]
@@ -632,6 +646,7 @@ impl Clips {
             || (self.drag.as_ref()).is_some_and(|d| d.part == Part::Body)
             || (self.touch).is_some_and(|t| {
                 t.fade.is_none()
+                    && t.curve.is_none()
                     && matches!(
                         t.on,
                         Target::Clip(_, Part::Body) | Target::Group(_, Part::Body)
@@ -812,14 +827,20 @@ impl Clips {
         // The selected clip's fade handles, over the selection while its handles show (a Honeydew addition, 0.5.6). The
         // floating row keeps clear of their zones.
         let mut fade_zones = Vec::new();
+        let mut curve_zones = Vec::new();
         if let Some(r) = self.selected.filter(|_| shown_box.is_some() && !body)
             && let Some(&(_, rect)) = blocks.iter().find(|b| b.0 == r)
             && let Some(clip) = find(app.song, r)
             && (app.song.channels[r.channel].lanes.get(r.lane)).is_some_and(|l| !l.collapsed)
         {
-            for (side, zone) in fades::handles(&painter, &app.cx, clip, clip_box(rect, m), axis) {
+            let b = clip_box(rect, m);
+            for (side, zone) in fades::handles(&painter, &app.cx, clip, b, axis) {
                 handles.push(zone);
                 fade_zones.push((r, side, zone));
+            }
+            for (side, zone, geom) in fades::curve_handles(&painter, &app.cx, clip, b, axis) {
+                handles.push(zone);
+                curve_zones.push((r, side, zone, geom));
             }
         }
         if self.marquee.is_some_and(|marquee| {
@@ -841,10 +862,18 @@ impl Clips {
         if on_menu {
             landed = None;
         }
+        // A touch-down in a curve handle's zone of the selected clip is that fade's bend: a move bends it. The curve
+        // handle's zone comes first where it meets a length handle's ([`fades::curve_hit`]).
+        let curve = match (landed, pos, self.selected) {
+            (Some(_), Some(p), Some(r)) if pressed => fades::curve_hit(&curve_zones, r, p),
+            _ => None,
+        };
         // A touch-down in a fade handle's zone of the selected clip, wherever in the grid it landed (the zone reaches
         // over the track above), is that clip's body's: a move drags the handle.
         let fade = match (landed, pos, self.selected) {
-            (Some(_), Some(p), Some(r)) if pressed => fades::hit(&fade_zones, r, p).map(|s| (r, s)),
+            (Some(_), Some(p), Some(r)) if pressed && curve.is_none() => {
+                fades::hit(&fade_zones, r, p).map(|s| (r, s))
+            }
             _ => None,
         };
         if let Some((r, _)) = fade {
@@ -896,6 +925,7 @@ impl Clips {
                 cancelled: false,
                 menu,
                 fade: fade.map(|f| f.1),
+                curve,
             });
         }
         let mut nav = None;
@@ -987,6 +1017,7 @@ impl Clips {
         let button = clicked.and_then(|(i, center)| self.act(app, i, center, snap));
         self.follow_drag(ui, app, axis, drag_unit, rows);
         self.follow_fade(ui, app, axis);
+        self.follow_curve(ui, app);
         // A handle let go wobbles from the growth it had.
         if self.touch.is_none() && self.drag.is_none() {
             let let_go = self.held.take().map(|(part, t)| (part, now, grow(now - t)));
@@ -1147,8 +1178,10 @@ impl Clips {
     pub(crate) fn busy(&self, now: f64) -> bool {
         self.marquee.is_some()
             || self.fade.is_some()
+            || self.curve.is_some()
             || (self.touch).is_some_and(|t| {
                 t.fade.is_some()
+                    || t.curve.is_some()
                     || matches!(t.on, Target::Lane(..)) && gesture::is_long(now - t.since)
             })
     }
@@ -1292,6 +1325,10 @@ impl Clips {
         };
         let tap = !gesture::is_long(now - touch.since);
         match touch.on {
+            // From a curve handle's zone: the handle's drag, at once on any clip.
+            Target::Clip(r, _) if moved && touch.curve.is_some() => {
+                self.start_curve(app, r, &touch)
+            }
             // From a fade handle's zone: the handle's drag, at once on any clip.
             Target::Clip(r, _) if moved && touch.fade.is_some() => {
                 self.start_fade(app, r, &touch, axis)
@@ -1771,6 +1808,10 @@ impl Clips {
                 more_items(&clips, playhead, can_combine(app.song, &targets)),
             ),
             MorePage::Chop => ("clip_chop", chop_items()),
+            MorePage::Take => (
+                "clip_take",
+                take_items(clips.first().and_then(|c| c.file.take)),
+            ),
             MorePage::Tempo(bpm) => ("clip_tempo", tempo_items(bpm, app.song.tempo_bpm)),
             MorePage::Key(found) => ("clip_key", key_items("Sample", found)),
         };
@@ -1806,6 +1847,24 @@ impl Clips {
                     let linked = op == MoreOp::Link;
                     let changed = clip.file.linked != linked;
                     clip.file.linked = linked;
+                    if linked {
+                        // The material is the link's identity: recompute it, so two clips linked with
+                        // different contents do not claim the same one, and a re-link after the contents
+                        // drifted apart starts from what they hold now.
+                        let material = clip.material();
+                        clip.file.material = material;
+                    }
+                    changed
+                }
+                (Some(MoreOp::TakeNumber(n)), Some(clip)) => {
+                    let take = Some(u32::from(n));
+                    let changed = clip.file.take != take;
+                    clip.file.take = take;
+                    changed
+                }
+                (Some(MoreOp::ClearTake), Some(clip)) => {
+                    let changed = clip.file.take.is_some();
+                    clip.file.take = None;
                     changed
                 }
                 _ => false,
@@ -1887,6 +1946,7 @@ impl Clips {
         let (lo, hi) = crate::ui::main_menu::TEMPO_RANGE;
         self.page = match op {
             MoreOp::Chop => MorePage::Chop,
+            MoreOp::Take => MorePage::Take,
             MoreOp::MatchTempo => MorePage::Tempo(
                 (sample())
                     .and_then(|(s, _)| slicer::tempo(&s.data))
@@ -2295,30 +2355,30 @@ struct Look {
 }
 
 /// A clip of `lane` in its clip box `b` ([`clip_box`]) on `painter`, which is clipped to the grid.
-/// FLM clip shape (Camila's reference, measured from her FLM screenshots): a plain sharp-cornered
-/// rectangle — no rounded corners, no name bar, no leading edge; the name sits directly on the
-/// body. The paint details follow Suhina's `paint_clip`
+/// Suhina's clip shape (MUSE-PACK `areas/arrangement.md`, Camila's choice 2026-12-07 — this replaces
+/// the FLM full-colour body): a plain sharp-cornered rectangle — no rounded corners, no name bar, no
+/// leading edge; the name sits directly on the body. The paint details follow Suhina's `paint_clip`
 /// (`suhina-ui/crates/ui/src/arrangement/arrangement_view/clip.rs`):
-/// 1. the body: the channel colour at 82 % over `moduleFill`, grey while muted, 94 % while the
-///    current clip (Own mode — Camila's choice, not Suhina's lavender selection fill); no halo
-///    behind a selected clip (Suhina draws none; the current clip is marked by its outline,
-///    [`paint_outline`], called by the row painter after every clip);
-/// 2. the grid showing through the body under the content (adaptive grid lines at 10 % of the
+/// 1. the body: neutral `control.background` (#343330 on theme 9), grey while muted,
+///    `control.activeBackground` (#4B4A46) while the current clip; no halo behind a selected clip
+///    (Suhina draws none; the current clip is marked by its outline, [`paint_outline`], called by
+///    the row painter after every clip);
+/// 2. a 2 pt strip in the track colour across the clip's top edge;
+/// 3. the grid showing through the body under the content (adaptive grid lines at 10 % of the
 ///    ink, bar lines at 20 %), starting below the name;
-/// 3. the name ([`clip_name`]): 12 pt in the body's readable ink, directly on the body 7 pt in
+/// 4. the name ([`clip_name`]): 12 pt in `text.value` (#DAD6D0), directly on the body 4 pt in
 ///    and 5 pt from the right end, 3 pt from the top, left-aligned and centred, truncated with an
 ///    ellipsis; a muted clip carries a 9 pt ring-and-slash mark before its name and the name
 ///    starts 13 pt further right;
-/// 4. its loop repeats ([`repeats`]): a 1.0 pt vertical seam at each one's start from the second
+/// 5. its loop repeats ([`repeats`]): a 1.0 pt vertical seam at each one's start from the second
 ///    on, with a shallow notch cut into the top edge where a pass is at least 64 pt wide, and the
 ///    miniature of the notes ([`notes`]), automation ([`automation`]) or sample (`wave`,
-///    [`waveform`]) in the content rect below the name, in the dark content ink (Suhina's
-///    `paint_clip`: dark by default, the body's readable ink only where dark fails 3.0 contrast;
-///    muted content steps 60 % toward the body), flat, every repeat alike. Notes are 4 pt bars
-///    (FLM's thick bars) centred on their pitch rows; the waveform is a solid shape with a 1 pt
-///    centre line per stereo lane. A loop narrower than a pixel draws no repeats, and a collapsed
-///    track's clip none (#83): its name alone.
-/// 5. its take and link marks ([`paint_take_marker`], [`paint_link_marker`], Suhina #989/#1414): three stacked lines
+///    [`waveform`]) in the content rect below the name, in the track colour (muted content steps
+///    60 % toward the body), flat, every repeat alike. Notes are 2 pt lines centred on their
+///    pitch rows; the waveform is a solid shape with a 1 pt centre line per stereo lane. A loop
+///    narrower than a pixel draws no repeats, a clip under 36 pt tall shows its name alone, and a
+///    collapsed track's clip none (#83): its name alone.
+/// 6. its take and link marks ([`paint_take_marker`], [`paint_link_marker`], Suhina #989/#1414): three stacked lines
 ///    in the lower left for a comp part, two chain links in the lower right for a linked copy — drawn last, after the
 ///    selected outline, in the body's readable ink.
 #[allow(clippy::too_many_arguments)]
@@ -2337,23 +2397,32 @@ fn paint_clip(
     let UiCtx { theme, m } = *cx;
     let px = 1.0 / m.ppp();
     let bg = theme.colors.background;
-    // Suhina's paint_clip draws no halo behind a selected clip: the selection is the body
-    // (94 % Own mode) plus the 1 pt inside outline below. Honeydew's old current-frame glow
+    // Suhina's paint_clip draws no halo behind a selected clip: the selection is the active body
+    // (`control.activeBackground`) plus the 1 pt inside outline below. Honeydew's old current-frame glow
     // (a faint text-coloured halo grown around the clip) is removed so the real app matches
     // Suhina and the mock; the current clip is still marked by its outline (paint_outline,
     // called by the row painter after every clip).
     let body = painter.with_clip_rect(painter.clip_rect().intersect(b));
-    let (body_color, _, ink, name_ink) = clip_colours(channel, look, theme);
-    // FLM clip shape (Camila's reference, measured from her FLM screenshots): a plain sharp-cornered
-    // rectangle — no rounded corners, no name bar, no leading edge. The name sits directly on the body.
+    let (body_color, strip, ink, name_ink) = clip_colours(channel, look, theme);
+    // The readable ink on the body: the grid, the loop seams and the take/link marks mix toward it,
+    // while the notes and the waveform take the track colour (`ink`) itself.
+    let readable = ink_on(body_color, theme);
+    // Suhina's clip shape: a plain sharp-cornered rectangle — no rounded corners, no name bar, no
+    // leading edge — in the neutral body colour, with a 2 pt strip in the track colour across its top
+    // edge. The name sits directly on the body.
     body.rect_filled(b, 0.0, body_color.to_color32());
+    body.rect_filled(
+        Rect::from_x_y_ranges(b.left()..=b.right(), b.top()..=b.top() + STRIP_H),
+        0.0,
+        strip.to_color32(),
+    );
     // The grid shows through the body, under the waveform: lines only at the adaptive grid's positions
     // (the background's law: coarsen the step until the lines are at least 8 pt apart). Every line is
     // 1.0 pt; bar lines (at the numbered bars) are 20 % of the ink, the rest 10 % — major/minor
     // differ by ink strength only, no longer by thickness. The name and the content draw over them.
-    // FLM: the grid runs through the body below the name, not below a name bar.
+    // The grid runs through the body below the name, not below a name bar.
     let grid_top = b.top() + NAME_TOP_H;
-    let (beat_ink, bar_ink) = (mix(body_color, ink, 0.1), mix(body_color, ink, 0.2));
+    let (beat_ink, bar_ink) = (mix(body_color, readable, 0.1), mix(body_color, readable, 0.2));
     let bar_ticks = f64::from(bar_beats) * f64::from(PPQ);
     let mut step = f64::from(PPQ);
     while step * f64::from(axis.beat_w) < 8.0 && step < 1e9 {
@@ -2401,15 +2470,15 @@ fn paint_clip(
     } else {
         left
     };
-    // FLM: the name sits directly on the body at the top, 12 pt, no name bar.
+    // The name sits directly on the body at the top, 12 pt, no name bar.
     let name = Rect::from_x_y_ranges(
         left..=b.right() - NAME_RIGHT_PT,
         b.top() + 3.0..=b.top() + 15.0,
     );
     if name.width() > 0.0 {
         // One size for all text (Camila): the clip name is always 12 pt, truncated with an
-        // ellipsis where it does not fit, never shrunk to fit. The name is in the name bar's
-        // ink (the own body's), not the selection fill's.
+        // ellipsis where it does not fit, never shrunk to fit. The name is in `text.value`
+        // (#DAD6D0 on theme 9).
         let font = m.font_id(FontSize::Pt12);
         let label = clip_name(channel, lane, clip);
         truncated(
@@ -2426,117 +2495,113 @@ fn paint_clip(
         return;
     }
 
-    let seen = body.clip_rect();
-    let px_ticks = f64::from(px / axis.beat_w) * f64::from(PPQ);
-    let Some((base, lp, all)) = repeats(clip, axis.tick(seen.left()), axis.tick(seen.right()))
-        .filter(|&(_, lp, _)| lp >= px_ticks)
-    else {
-        return;
-    };
-    let x = |i: u64| m.floor_px(axis.x(base + i as f64 * lp)).max(b.left());
-    // A looping clip's passes are marked by seams and top notches at their starts
-    // (Suhina's paint_clip), not by the small triangles this used to draw: a 1 px vertical
-    // line the full height of the clip in the body's ink at 50 %, and, when a pass is at
-    // least 64 pt wide, a shallow circular notch cut into the top edge (the window surface
-    // showing through, clipped to the clip so the grid above stays intact).
-    let pass_w = (lp / f64::from(PPQ)) * f64::from(axis.beat_w);
-    for i in all.clone().filter(|&i| i >= 1) {
-        let x = x(i);
-        if x <= b.left() || x >= b.right() {
-            continue;
-        }
-        body.vline(
-            x,
-            b.top()..=b.bottom(),
-            // Suhina's paint_clip: the seam is a 1.0 pt line in mix(body, line_ink, 0.5),
-            // where line_ink is itself mix(body, ink, 0.5) — so ~75 % body, not 50/50.
-            Stroke::new(1.0, mix(body_color, mix(body_color, ink, 0.5), 0.5).to_color32()),
-        );
-        if pass_w < 64.0 {
-            continue;
-        }
-        let notch = 2.5_f32.min(pass_w as f32 * 0.012).min(b.height() * 0.1);
-        let clipped = body.with_clip_rect(body.clip_rect().intersect(b));
-        clipped.circle_filled(pos2(x, b.top() - notch * 0.5), notch, bg.to_color32());
-    }
-    // FLM: the content starts below the name (16 pt), not below a name bar.
-    let area = Rect::from_x_y_ranges(
-        (b.left() + 3.0)..=b.right(),
-        b.top() + NAME_TOP_H..=b.bottom() - 3.0,
-    );
-    let steps = lane.kind == LaneKind::Drums && lane.grid == DrumGrid::Steps;
-    // Every repeat draws alike, at full ink: Suhina's paint_clip has no dimming of the non-picked
-    // repeats. The content ink (notes + waveform) is Dark by default — dark on a vivid body, as
-    // notes read; light ink reads as a highlight and vanishes on the light colours. Only when the
-    // dark ink's contrast on the body is under 3.0 does it fall back to the body's readable ink.
-    // A muted clip's content steps back toward the body (60 %).
-    let dark_ink = Rgba::hex(0x141414);
-    let content_ink = if dark_ink.contrast_ratio(body_color) < 3.0 {
-        ink
-    } else {
-        dark_ink
-    };
-    let content_ink = if look.dimmed {
-        mix(body_color, content_ink, 0.6)
-    } else {
-        content_ink
-    };
-    let wave_ink = content_ink.to_color32();
-    // The content only draws where the clip is tall enough for a name plus content (the area's height
-    // positive): a very short clip shows just its name, and the waveform's lanes must never get a
-    // degenerate (negative-height) area. The selected outline below still draws for short clips.
-    if area.height() > 0.0 {
-        // The repeats in runs: before the picked one, it, and after it (the partition the dimming used to
-        // need; the ink no longer differs between runs).
-        let p = look.picked.unwrap_or(all.end).clamp(all.start, all.end);
-        for run in [
-            all.start..p,
-            p..(p + 1).min(all.end),
-            (p + 1).min(all.end)..all.end,
-        ] {
-            if run.is_empty() {
+    // A clip under 36 pt tall shows its name alone: no repeats, seams, notes, waveform
+    // or other content — the selected outline and the take/link marks below still draw.
+    if b.height() >= MIN_CONTENT_H {
+        let seen = body.clip_rect();
+        let px_ticks = f64::from(px / axis.beat_w) * f64::from(PPQ);
+        let Some((base, lp, all)) = repeats(clip, axis.tick(seen.left()), axis.tick(seen.right()))
+            .filter(|&(_, lp, _)| lp >= px_ticks)
+        else {
+            return;
+        };
+        let x = |i: u64| m.floor_px(axis.x(base + i as f64 * lp)).max(b.left());
+        // A looping clip's passes are marked by seams and top notches at their starts
+        // (Suhina's paint_clip), not by the small triangles this used to draw: a 1 px vertical
+        // line the full height of the clip in the body's ink at 50 %, and, when a pass is at
+        // least 64 pt wide, a shallow circular notch cut into the top edge (the window surface
+        // showing through, clipped to the clip so the grid above stays intact).
+        let pass_w = (lp / f64::from(PPQ)) * f64::from(axis.beat_w);
+        for i in all.clone().filter(|&i| i >= 1) {
+            let x = x(i);
+            if x <= b.left() || x >= b.right() {
                 continue;
             }
-            let span = Rect::from_x_y_ranges(x(run.start)..=x(run.end), seen.y_range());
-            let painter = body.with_clip_rect(seen.intersect(span));
-            // Notes in the content ink (Suhina's paint_clip): dark by default, the body's
-            // readable ink only where dark fails 3.0 contrast; flat, since Suhina grades
-            // velocity only for ARA notes, which Honeydew has none of.
-            let note_ink = |_velocity: u8| content_ink.to_color32();
-            notes(&painter, clip, steps, area, axis, note_ink, m);
-            automation(&painter, clip, area, axis, ink.to_color32(), m);
-            if let Some(wave) = wave {
-                waveform(&painter, clip, wave, area, axis, wave_ink, m);
+            body.vline(
+                x,
+                b.top()..=b.bottom(),
+                // Suhina's paint_clip: the seam is a 1.0 pt line in mix(body, line_ink, 0.5),
+                // where line_ink is itself mix(body, readable, 0.5) — so ~75 % body, not 50/50.
+                Stroke::new(1.0, mix(body_color, mix(body_color, readable, 0.5), 0.5).to_color32()),
+            );
+            if pass_w < 64.0 {
+                continue;
+            }
+            let notch = 2.5_f32.min(pass_w as f32 * 0.012).min(b.height() * 0.1);
+            let clipped = body.with_clip_rect(body.clip_rect().intersect(b));
+            clipped.circle_filled(pos2(x, b.top() - notch * 0.5), notch, bg.to_color32());
+        }
+        // The content starts below the name (16 pt), not below a name bar.
+        let area = Rect::from_x_y_ranges(
+            (b.left() + 3.0)..=b.right(),
+            b.top() + NAME_TOP_H..=b.bottom() - 3.0,
+        );
+        let steps = lane.kind == LaneKind::Drums && lane.grid == DrumGrid::Steps;
+        // Every repeat draws alike, at full ink: Suhina's paint_clip has no dimming of the non-picked
+        // repeats. The content ink (notes + waveform) is the track colour, full strength — Suhina
+        // draws clip marks in the full track colour. A muted clip's content steps back toward the
+        // body (60 %).
+        let content_ink = if look.dimmed {
+            mix(body_color, ink, 0.6)
+        } else {
+            ink
+        };
+        let wave_ink = content_ink.to_color32();
+        // The content only draws where the clip is tall enough for a name plus content (the area's height
+        // positive): a very short clip shows just its name, and the waveform's lanes must never get a
+        // degenerate (negative-height) area. The selected outline below still draws for short clips.
+        if area.height() > 0.0 {
+            // The repeats in runs: before the picked one, it, and after it (the partition the dimming used to
+            // need; the ink no longer differs between runs).
+            let p = look.picked.unwrap_or(all.end).clamp(all.start, all.end);
+            for run in [
+                all.start..p,
+                p..(p + 1).min(all.end),
+                (p + 1).min(all.end)..all.end,
+            ] {
+                if run.is_empty() {
+                    continue;
+                }
+                let span = Rect::from_x_y_ranges(x(run.start)..=x(run.end), seen.y_range());
+                let painter = body.with_clip_rect(seen.intersect(span));
+                // Notes in the content ink (Suhina's paint_clip): the track colour, flat, since
+                // Suhina grades velocity only for ARA notes, which Honeydew has none of.
+                let note_ink = |_velocity: u8| content_ink.to_color32();
+                notes(&painter, clip, steps, area, axis, note_ink, m);
+                automation(&painter, clip, area, axis, ink.to_color32(), m);
+                if let Some(wave) = wave {
+                    waveform(&painter, clip, wave, area, axis, wave_ink, m);
+                }
+            }
+            // An audio clip with no sample to draw (missing, or no playable rate): a 1 pt hairline at the
+            // content area's vertical centre instead of an empty body.
+            if wave.is_none() && lane.kind == LaneKind::Audio {
+                let cy = area.center().y;
+                body.line_segment(
+                    [pos2(area.left(), cy), pos2(area.right(), cy)],
+                    Stroke::new(1.0, wave_ink),
+                );
             }
         }
-        // An audio clip with no sample to draw (missing, or no playable rate): a 1 pt hairline at the
-        // content area's vertical centre instead of an empty body.
-        if wave.is_none() && lane.kind == LaneKind::Audio {
-            let cy = area.center().y;
-            body.line_segment(
-                [pos2(area.left(), cy), pos2(area.right(), cy)],
-                Stroke::new(1.0, wave_ink),
-            );
-        }
     }
-    // A selected clip's outline: a 1 pt stroke inside its own edge, in the body's ink at
-    // 45 % (Suhina's paint_clip, drawn after the fades so it lies over the content).
+    // A selected clip's outline: a 1 pt stroke inside its own edge, in `text.primary` #ECE8E1
+    // (Suhina's paint_clip, drawn after the fades so it lies over the content).
     // Square corners, even though the body is rounded.
     if look.current {
         body.rect_stroke(
             b,
             0.0,
-            Stroke::new(1.0, mix(body_color, ink, 0.45).to_color32()),
+            Stroke::new(1.0, theme.colors.text.to_color32()),
             StrokeKind::Inside,
         );
     }
     // Suhina's paint_clip ends with the take and link marks, after the selected outline, in the body's readable ink:
     // a comp part's stacked lines in the lower left, a linked copy's chain links in the lower right.
     if clip.file.take.is_some() {
-        paint_take_marker(&body, b, ink.to_color32());
+        paint_take_marker(&body, b, readable.to_color32());
     }
     if clip.file.linked {
-        paint_link_marker(&body, b, ink.to_color32());
+        paint_link_marker(&body, b, readable.to_color32());
     }
 }
 
@@ -2585,13 +2650,14 @@ pub(crate) fn ink_on(body: Rgba, theme: &Theme) -> Rgba {
     theme.colors.text_on(body)
 }
 
-/// A clip's colours on `theme` ([`paint_clip`]'s law): the body, the name bar's own body, and each one's readable
-/// ink. The own body is the channel colour at 82 % over `moduleFill`, grey while muted (a muted clip's body is the
-/// base sheet's muted grey: #A9A6A0, or #BDBAB4 while selected — not `menu_fill`, a dark surface that makes a muted
-/// clip read as a hole instead of a grey clip). A selected clip keeps its own channel colour, lifted to 94%
-/// (Own mode): Suhina's default Theme mode fills a selected body with the lavender selection fill
-/// (`selection_background`, #DBDAFF on theme 9) instead, but Camila prefers the bright channel colour, so
-/// Honeydew keeps Own mode here. The name bar is a hair off this same body.
+/// A clip's colours on `theme` ([`paint_clip`]'s law): the body, the top strip, the content ink and
+/// the name ink. Suhina's arrangement spec (MUSE-PACK `areas/arrangement.md`, Camila's choice
+/// 2026-12-07): the body is neutral — `control.background` (#343330 on theme 9), or
+/// `control.activeBackground` (#4B4A46) while the current clip — never the channel colour. This
+/// replaces both the FLM full-colour body (82 % / 94 % Own mode) and Suhina's default Theme mode
+/// (the lavender `selection_background`, #DBDAFF). The strip and the content ink (notes, waveform)
+/// are the channel colour; the name is `text.value` (#DAD6D0). A muted clip's body is the base
+/// sheet's muted grey: #A9A6A0, or #BDBAB4 while selected.
 fn clip_colours(channel: &Channel, look: Look, theme: &Theme) -> (Rgba, Rgba, Rgba, Rgba) {
     let color = channel_color(channel.hue, theme);
     let body = if look.dimmed {
@@ -2600,11 +2666,12 @@ fn clip_colours(channel: &Channel, look: Look, theme: &Theme) -> (Rgba, Rgba, Rg
         } else {
             MUTED_BODY
         }
+    } else if look.current {
+        theme.colors.control_active
     } else {
-        let strength = if look.current { 0.94 } else { 0.82 };
-        mix(theme.colors.module_fill, color, strength)
+        theme.colors.control_fill
     };
-    (body, body, ink_on(body, theme), ink_on(body, theme))
+    (body, color, color, theme.colors.text_value)
 }
 
 /// Honeydew change (#187): over an audio clip whose stretch still renders, in its clip box `b` at `t` seconds, the
@@ -2890,12 +2957,12 @@ pub(crate) fn sample(stops: &[Rgba; 3], t: f32) -> Rgba {
 }
 
 /// The notes (or drum hits, keyed by pad) the clip plays where the painter's clip rect reaches, every loop pass, as
-/// bars 4 pt tall ([`NOTE_H`], FLM's thick bars) in `area`: the used pitches only, packed with no gaps for empty ones, the lowest at
-/// the bottom, a key's bar centred on its pitch row (Suhina's paint_clip: the row's centre is
-/// (row + 0.5) / rows down the area, the bar spanning NOTE_H / 2 either side of it), from the note's start,
+/// lines 2 pt tall ([`NOTE_H`], Suhina's 2 px lines in the track colour) in `area`: the used pitches only, packed with no gaps for empty ones, the lowest at
+/// the bottom, a key's line centred on its pitch row (Suhina's paint_clip: the row's centre is
+/// (row + 0.5) / rows down the area, the line spanning NOTE_H / 2 either side of it), from the note's start,
 /// (its length·beat width − 1) pt wide, at least 1 pt (in a step-sequencer drum lane, `steps`, max(2t, a quarter
 /// beat)) and cut at its repeat's end, in the `ink` of its velocity. Too crowded to read (the area's height over the
-/// row count under [`NOTE_H`], so the 4 pt bars would overlap), no notes draw at all.
+/// row count under [`NOTE_MIN_ROW_H`], so the 2 pt lines would crowd), no notes draw at all.
 fn notes(
     painter: &Painter,
     clip: &Clip,
@@ -2940,7 +3007,7 @@ fn notes(
     let Some(lp) = clip.loop_ticks().filter(|_| row_count > 0) else {
         return;
     };
-    if area.height() / row_count as f32 < NOTE_H {
+    if area.height() / row_count as f32 < NOTE_MIN_ROW_H {
         return;
     }
     let mut row_of = [usize::MAX; 256];
@@ -2974,7 +3041,7 @@ fn notes(
         }
         *reach = right;
         // Suhina's paint_clip: a note is centred on its pitch row — the row's centre is
-        // (row + 0.5) / rows down the area, and the bar spans NOTE_H / 2 either side of it.
+        // (row + 0.5) / rows down the area, and the line spans NOTE_H / 2 either side of it.
         let y = m.floor_px(
             area.bottom() - (row as f32 + 0.5) / row_count as f32 * area.height() - NOTE_H / 2.0,
         );
@@ -3504,6 +3571,12 @@ pub enum MoreOp {
     /// [`paint_link_marker`]; there is no shared-content editing behind it yet.
     Link,
     Unlink,
+    /// Suhina #989: `Set take...` opens the take page; a number marks the clip a part comped from that take
+    /// (1..=8 on the page; the file holds 1..=255). `Clear take` clears it. The mark itself is
+    /// [`paint_take_marker`]; there is no comping or take lane behind it yet.
+    Take,
+    TakeNumber(u8),
+    ClearTake,
     ReplaceSample,
     /// #91: `Match tempo...` and `Chop...` open their pages.
     MatchTempo,
@@ -3526,6 +3599,8 @@ enum MorePage {
     #[default]
     Main,
     Chop,
+    /// The take page: `Take 1` … `Take 8`.
+    Take,
     /// The sample-tempo page at this BPM.
     Tempo(f64),
     /// The sample's key page ([`key_items`]).
@@ -3550,6 +3625,19 @@ fn chop_items() -> Vec<PopupItem<MoreOp>> {
     .chain(every)
     .chain([PopupItem::new(MoreOp::ChopTransients, 1, 1, "Transients")])
     .collect()
+}
+
+/// The take page: `Take 1` … `Take 8`, the first selected clip's take marked current when it is one of them.
+/// Eight is the menu's cap, not the file's: `HDLk` holds 1..=255, so a clip read in with a higher take keeps its
+/// mark but cannot be re-picked from this menu.
+fn take_items(current: Option<u32>) -> Vec<PopupItem<MoreOp>> {
+    let header = PopupItem::header(0, 0, "Take");
+    let numbers = (1..=8u8).enumerate().map(|(i, n)| {
+        let mut item = PopupItem::new(MoreOp::TakeNumber(n), 0, i + 1, format!("Take {n}"));
+        item.current = current == Some(u32::from(n));
+        item
+    });
+    std::iter::once(header).chain(numbers).collect()
 }
 
 /// The sample-tempo page at `bpm`: the tempo as its header, the steps (which keep the page open) and the match to the
@@ -3717,6 +3805,8 @@ pub fn more_items(clips: &[&Clip], playhead: u64, combine: bool) -> Vec<PopupIte
         (MoreOp::Unmute, "Unmute", any(&|c| c.muted)),
         (MoreOp::Link, "Link", any(&|c| !c.file.linked)),
         (MoreOp::Unlink, "Unlink", any(&|c| c.file.linked)),
+        (MoreOp::Take, "Set take...", true),
+        (MoreOp::ClearTake, "Clear take", any(&|c| c.file.take.is_some())),
     ]
     .into_iter()
     .chain(
@@ -4624,7 +4714,7 @@ mod tests {
                 .map(|i| (i.label.to_string(), !i.disabled))
                 .collect::<Vec<_>>()
         };
-        let pairs = |v: [(&str, bool); 7]| v.map(|(l, e)| (l.to_string(), e)).to_vec();
+        let pairs = |v: [(&str, bool); 9]| v.map(|(l, e)| (l.to_string(), e)).to_vec();
         let mut looping = clip(512, 6.0, 4.0, 0.0);
         assert_eq!(
             enabled(&looping, 600),
@@ -4636,6 +4726,8 @@ mod tests {
                 ("Unmute", false),
                 ("Link", true),
                 ("Unlink", false),
+                ("Set take...", true),
+                ("Clear take", false),
             ])
         );
         looping.muted = true;
@@ -4649,6 +4741,8 @@ mod tests {
                 ("Unmute", true),
                 ("Link", true),
                 ("Unlink", false),
+                ("Set take...", true),
+                ("Clear take", false),
             ])[3..]
         );
         looping.file.linked = true;
@@ -4662,12 +4756,49 @@ mod tests {
                 ("Unmute", true),
                 ("Link", false),
                 ("Unlink", true),
+                ("Set take...", true),
+                ("Clear take", false),
+            ])
+        );
+        looping.file.take = Some(2);
+        assert_eq!(
+            enabled(&looping, 600),
+            pairs([
+                ("Slice", true),
+                ("Unlink loop", true),
+                ("Combine", false),
+                ("Mute", false),
+                ("Unmute", true),
+                ("Link", false),
+                ("Unlink", true),
+                ("Set take...", true),
+                ("Clear take", true),
             ])
         );
         // The playhead on the clip's start is not inside it, and a single pass does not loop.
         let one_pass = enabled(&clip(512, 0.0, 4.0, 0.0), 512);
         let on: Vec<_> = one_pass.iter().map(|(_, on)| *on).collect();
-        assert_eq!(on, [false, false, false, true, false, true, false]);
+        assert_eq!(on, [false, false, false, true, false, true, false, true, false]);
+    }
+
+    #[test]
+    fn take_page_lists_take_1_to_8_with_the_clips_take_current() {
+        let items = take_items(Some(2));
+        assert_eq!(items.len(), 9);
+        assert!(items[0].is_header());
+        assert_eq!(items[0].label.as_ref(), "Take");
+        assert_eq!(items[1].id, Some(MoreOp::TakeNumber(1)));
+        assert_eq!(items[1].label.as_ref(), "Take 1");
+        assert!(!items[1].current);
+        assert_eq!(items[2].id, Some(MoreOp::TakeNumber(2)));
+        assert!(items[2].current);
+        assert_eq!(items[8].id, Some(MoreOp::TakeNumber(8)));
+        assert_eq!(items[8].label.as_ref(), "Take 8");
+        assert!(!items[8].current);
+        assert!(!items.iter().any(|i| i.disabled));
+        // No take set: nothing is current; a take past the page's 1..=8 marks nothing either.
+        assert!(!take_items(None).iter().any(|i| i.current));
+        assert!(!take_items(Some(12)).iter().any(|i| i.current));
     }
 
     // ---- the floating row: showing, hiding and placement ----
