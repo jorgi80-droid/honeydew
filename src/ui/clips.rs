@@ -2228,26 +2228,30 @@ struct Look {
     picked: Option<u64>,
 }
 
-/// A clip of `lane` in its clip box `b` ([`clip_box`]) on `painter`, which is clipped to the grid
-/// (a = playlistTrackBackgroundTransparency). Suhina's clip (`paint_clip` in
-/// `suhina-ui/crates/ui/src/arrangement/arrangement_view/clip.rs`), radius 2 pt:
-/// 1. the current clip only: its frame F ([`current_frame`]) filled with `background`, then with `text` at α a, so a
-///    ring 1.5t wide shows round the clip on every side; its outline comes after every clip ([`paint_outline`]);
-/// 2. the body: the channel colour at 82 % over `moduleFill`, grey while muted, the selection fill
-///    (`selection_background`) while the current clip (and not muted); a name bar 22 pt tall (only when the box is
-///    at least 36 pt tall, at most half its height less 1 pt) a hair off the body, its top corners rounded, with a
-///    quiet divider under it; a 3 px leading edge down the left side (4 px while current) in the body's readable
-///    ink at half strength, the raw channel colour while muted or selected; the grid showing through the body under
-///    the content (adaptive grid lines at 10 % of the ink, bar lines at 20 %);
-/// 3. the name ([`clip_name`]): 12 pt in the name bar's readable ink, in the name bar 7 pt in and 5 pt from the
-///    right end, 3 pt from its top and bottom, left-aligned and centred, a middle ellipsis keeping 5; an audio clip
-///    at least 48 pt wide carries a 14 pt envelope button at the bar's left end and its name starts 18 pt further
-///    right; too low for a bar, the name shows in the body instead and no content draws;
-/// 4. its loop repeats ([`repeats`]): a 1 px vertical seam at each one's start from the second on, with a shallow
-///    notch cut into the top edge where a pass is at least 64 pt wide, and the miniature of the notes ([`notes`]),
-///    automation ([`automation`]) or sample (`wave`, [`waveform`]) in the content rect, 3 pt in from the body's
-///    edges, in the body's readable ink, flat, every repeat alike. A loop narrower than a pixel draws no repeats,
-///    and a collapsed track's clip none (#83): its name alone.
+/// A clip of `lane` in its clip box `b` ([`clip_box`]) on `painter`, which is clipped to the grid.
+/// FLM clip shape (Camila's reference, measured from her FLM screenshots): a plain sharp-cornered
+/// rectangle — no rounded corners, no name bar, no leading edge; the name sits directly on the
+/// body. The paint details follow Suhina's `paint_clip`
+/// (`suhina-ui/crates/ui/src/arrangement/arrangement_view/clip.rs`):
+/// 1. the body: the channel colour at 82 % over `moduleFill`, grey while muted, 94 % while the
+///    current clip (Own mode — Camila's choice, not Suhina's lavender selection fill); no halo
+///    behind a selected clip (Suhina draws none; the current clip is marked by its outline,
+///    [`paint_outline`], called by the row painter after every clip);
+/// 2. the grid showing through the body under the content (adaptive grid lines at 10 % of the
+///    ink, bar lines at 20 %), starting below the name;
+/// 3. the name ([`clip_name`]): 12 pt in the body's readable ink, directly on the body 7 pt in
+///    and 5 pt from the right end, 3 pt from the top, left-aligned and centred, truncated with an
+///    ellipsis; a muted clip carries a 9 pt ring-and-slash mark before its name and the name
+///    starts 13 pt further right;
+/// 4. its loop repeats ([`repeats`]): a 1.0 pt vertical seam at each one's start from the second
+///    on, with a shallow notch cut into the top edge where a pass is at least 64 pt wide, and the
+///    miniature of the notes ([`notes`]), automation ([`automation`]) or sample (`wave`,
+///    [`waveform`]) in the content rect below the name, in the dark content ink (Suhina's
+///    `paint_clip`: dark by default, the body's readable ink only where dark fails 3.0 contrast;
+///    muted content steps 60 % toward the body), flat, every repeat alike. Notes are 4 pt bars
+///    (FLM's thick bars) centred on their pitch rows; the waveform is a solid shape with a 1 pt
+///    centre line per stereo lane. A loop narrower than a pixel draws no repeats, and a collapsed
+///    track's clip none (#83): its name alone.
 #[allow(clippy::too_many_arguments)]
 fn paint_clip(
     painter: &Painter,
@@ -2263,13 +2267,12 @@ fn paint_clip(
 ) {
     let UiCtx { theme, m } = *cx;
     let px = 1.0 / m.ppp();
-    let (bg, text) = (theme.colors.background, theme.colors.text);
-    let alpha = |c: Rgba, a: f32| Rgba { a, ..c }.to_color32();
-    if look.current {
-        let (lit, lit_r, lit_a) = current_frame(cx, b, look.dimmed);
-        painter.rect_filled(lit, lit_r, bg.to_color32());
-        painter.rect_filled(lit, lit_r, alpha(text, lit_a));
-    }
+    let bg = theme.colors.background;
+    // Suhina's paint_clip draws no halo behind a selected clip: the selection is the body
+    // (94 % Own mode) plus the 1 pt inside outline below. Honeydew's old current-frame glow
+    // (a faint text-coloured halo grown around the clip) is removed so the real app matches
+    // Suhina and the mock; the current clip is still marked by its outline (paint_outline,
+    // called by the row painter after every clip).
     let body = painter.with_clip_rect(painter.clip_rect().intersect(b));
     let (body_color, _, ink, name_ink) = clip_colours(channel, look, theme);
     // FLM clip shape (Camila's reference, measured from her FLM screenshots): a plain sharp-cornered
