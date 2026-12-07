@@ -1946,7 +1946,8 @@ fn the_docked_panel_is_300_wide_at_the_left_with_the_suhina_face() {
     let mut rig = PanelRig::new();
     assert!(rig.shows("Search") && rig.shows("A-Z") && rig.shows("Category"));
     assert!(rig.shows("List") && rig.shows("Sample map"));
-    assert!(rig.shows("Library") && rig.shows("SYNTH"));
+    assert!(rig.shows("SYNTH"));
+    assert!(!rig.shows("Library"), "no Live-style Library title");
     assert!(rig.shows("Paste") && rig.shows("3x Osc"));
     // The panel's fill, 300 wide, full height.
     let fill = theme_by_id(0).colors.module_fill.to_color32();

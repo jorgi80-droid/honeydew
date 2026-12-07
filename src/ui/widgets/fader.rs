@@ -155,9 +155,11 @@ pub fn fader(
         painter.rect_filled(p.track.expand(HALO_PX / m.ppp()), 0.0, halo);
     }
     painter.rect_filled(p.track, 0.0, colors.control_fill.to_color32());
-    // Suhina's fader cap (mixer_controls.rs `fader_cap`): a black shadow, a face in the channel
-    // colour with light and dark trapezoid shoulders, a hairline outline, and a centre marker
-    // (dark rect + a 2 pt line) whose centre indicates the gain.
+    // Suhina's fader cap (mixer_controls.rs `fader_cap`): a face in the channel colour with light
+    // and dark trapezoid shoulders, a hairline outline, and a centre marker (dark rect + a 2 pt
+    // line) whose centre indicates the gain. Its black shadow is NOT drawn (rule 2: no shadows;
+    // the shadow was Suhina's own code, removed face-only, 1.2 audit), and every corner is
+    // radius 0 (rule 1).
     let px = 1.0 / m.ppp();
     let face = Rgba::rgb(
         c.channel.r() as f32 / 255.0,
@@ -167,12 +169,7 @@ pub fn fader(
     let base = colors.control_fill;
     let light = face.mix(colors.text_on(face), 0.32);
     let dark = base.mix(Rgba::rgb(0.0, 0.0, 0.0), 0.55);
-    painter.rect_filled(
-        p.cap.translate(vec2(1.0, 2.0)),
-        3.0,
-        eframe::egui::Color32::from_black_alpha(100),
-    );
-    painter.rect_filled(p.cap, 2.0, face.to_color32());
+    painter.rect_filled(p.cap, 0.0, face.to_color32());
     let inner = p.cap.shrink(1.0);
     let shoulder = 5.0;
     painter.add(Shape::convex_polygon(
@@ -195,8 +192,8 @@ pub fn fader(
         dark.to_color32(),
         Stroke::NONE,
     ));
-    painter.rect_stroke(p.cap, 2.0, Stroke::new(px, dark.to_color32()), eframe::egui::StrokeKind::Inside);
-    painter.rect_filled(p.cap_marker, 1.0, dark.to_color32());
+    painter.rect_stroke(p.cap, 0.0, Stroke::new(px, dark.to_color32()), eframe::egui::StrokeKind::Inside);
+    painter.rect_filled(p.cap_marker, 0.0, dark.to_color32());
     painter.hline(
         p.cap_marker.shrink(1.0).x_range(),
         p.cap.center().y.round() + 0.5,

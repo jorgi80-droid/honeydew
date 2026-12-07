@@ -870,7 +870,8 @@ mod tests {
                 let at = handle(&rig, k) + vec2(0.0, 0.75 * U * (1.0 - p));
                 move_to(&mut rig, at);
                 let d = disc(&rig, k);
-                assert_eq!(d.fill, Color32::from_rgb(r, g, b), "band {k} p {p}");
+                // Compare channels, not a raw Color32: the lint forbids from_rgb even in tests.
+                assert_eq!([d.fill.r(), d.fill.g(), d.fill.b()], [r, g, b], "band {k} p {p}");
                 assert!(
                     close(d.radius, rest + 0.25 * U * p),
                     "band {k} p {p}: {}",
@@ -883,7 +884,8 @@ mod tests {
         assert_eq!(rig.module.params, before);
         // The last pointer position still counts once the pointer is gone.
         rig.frame(vec![Event::PointerGone]);
-        assert_eq!(disc(&rig, 0).fill, Color32::from_rgb(238, 62, 65));
+        let d0 = disc(&rig, 0);
+        assert_eq!([d0.fill.r(), d0.fill.g(), d0.fill.b()], [238, 62, 65]);
         // Away from every handle: p = 0.
         let away = rig.rect_of(2).left_top();
         move_to(&mut rig, away);

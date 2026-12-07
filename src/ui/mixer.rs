@@ -1029,7 +1029,7 @@ pub fn show(
                     );
                     painter.rect_filled(
                         handle,
-                        1.0,
+                        0.0,
                         colors.control_selected.to_color32(),
                     );
                 }
@@ -1110,7 +1110,7 @@ fn send_face(
         pos2(rect.right() - 4.0, rect.bottom() - SEND_RAIL_H),
     );
     let quiet = mix(bg, pointer, 0.25);
-    painter.rect_filled(rail, 1.0, quiet.to_color32());
+    painter.rect_filled(rail, 0.0, quiet.to_color32());
     let position = if level > 0.0 {
         ((f64::from(channel_level_db(level)) - -70.0) / (0.0 - -70.0)) as f32
     } else {
@@ -1119,7 +1119,7 @@ fn send_face(
     .clamp(0.0, 1.0);
     let fill = Rect::from_min_size(rail.min, vec2(rail.width() * position, rail.height()));
     if fill.width() >= 1.0 {
-        painter.rect_filled(fill, 1.0, mix(quiet, pointer, 0.4).to_color32());
+        painter.rect_filled(fill, 0.0, mix(quiet, pointer, 0.4).to_color32());
     }
     let text = rect.translate(vec2(0.0, -1.0));
     // One size for all strip text (Camila): 12 pt.

@@ -1837,24 +1837,14 @@ impl BrowserPanel {
                     Stroke::new(1.0, c.border.to_color32()),
                 );
 
-                // The sidebar: the list's sections as places, under a "Library" title.
+                // The sidebar: the list's sections as places. No title row: the spec's
+                // sidebar is section titles and items only, and a "Library" title is a
+                // Live-ism (MUSE-PACK defects #19).
                 let table = sidebar_sections();
                 if ui.rect_contains_pointer(at.sidebar) {
                     self.sidebar_scroll_y -= ui.input(|i| i.smooth_scroll_delta.y);
                 }
                 let mut sy = at.sidebar.top() - self.sidebar_scroll_y + BROWSER_SECTION_PAD;
-                let title = Rect::from_min_size(
-                    pos2(at.sidebar.left() + BROWSER_PAD, sy),
-                    vec2(at.sidebar.width() - BROWSER_PAD, 12.0),
-                );
-                painter.text(
-                    title.left_center(),
-                    Align2::LEFT_CENTER,
-                    "Library",
-                    font,
-                    hint,
-                );
-                sy += 15.0;
                 for (i, (label, _)) in table.iter().enumerate() {
                     let rect = Rect::from_min_size(
                         pos2(at.sidebar.left(), sy),
