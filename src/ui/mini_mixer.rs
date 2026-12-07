@@ -675,7 +675,7 @@ pub fn show(
                 name_ink,
                 5,
             );
-            strip(&mut ui, cx, song, row, &mini, ink, &mut out);
+            strip(&mut ui, cx, song, row, &mini, ink, fill, &mut out);
             continue;
         }
         if kind == RowKind::Sub {
@@ -732,7 +732,7 @@ pub fn show(
                 5,
             );
         }
-        strip(&mut ui, cx, song, row, &placed, ink, &mut out);
+        strip(&mut ui, cx, song, row, &placed, ink, fill, &mut out);
         if let Some(&(_, r)) = placed.iter().find(|p| p.0 == UNSOLO) {
             let r =
                 Rect::from_center_size(r.center(), vec2(r.width(), r.height().min(m.u(UNSOLO_H))));
@@ -832,6 +832,7 @@ fn strip(
     row: TrackRow,
     placed: &[(NodeId, Rect)],
     ink: Color32,
+    fill: Rgba,
     out: &mut Output,
 ) {
     let (m, c) = (cx.m, &cx.theme.colors);
@@ -1098,13 +1099,15 @@ fn strip(
                 let changed =
                     widgets::h_slider(ui, cx, &control, &mut send.level, display).changed();
                 let level = send.level;
+                // Suhina's `send_field` draws no tile background: the letter, value and rail sit
+                // straight on the header fill, so the overpaint is the header fill, not controlFill.
                 send_tile(
                     ui.painter(),
                     r,
                     letter,
                     level,
-                    c.control_fill,
-                    ink_on(c.control_fill, cx.theme),
+                    fill,
+                    ink_on(fill, cx.theme),
                     c.text_hint,
                     m,
                 );
