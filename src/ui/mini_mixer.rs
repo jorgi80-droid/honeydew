@@ -389,14 +389,17 @@ pub fn meter(p: f32) -> f32 {
 fn header_geom(height: f32) -> (f32, f32, f32, f32) {
     let spacious = height >= 60.0;
     let tiny = height < 20.0;
+    // 16 pt text needs a 20 pt button/field; a row of 48 pt or more (the Find X8's 53.33 pt) has
+    // room for two of them, so it is roomy even though it is not spacious.
+    let roomy = height >= 48.0;
     let header_row = if tiny {
         (height - 2.0).max(1.0)
-    } else if spacious {
+    } else if roomy {
         20.0
     } else {
         HEADER_ROW
     };
-    let field = if spacious { 20.0 } else { FIELD_H };
+    let field = if roomy { 20.0 } else { FIELD_H };
     let (pad_y, gap) = if tiny {
         (1.0, 4.0)
     } else if height < 48.0 {
@@ -404,7 +407,7 @@ fn header_geom(height: f32) -> (f32, f32, f32, f32) {
     } else if spacious {
         (6.0, 10.0)
     } else {
-        (HEADER_PAD_Y, 6.0)
+        (HEADER_PAD_Y, 4.0)
     };
     (header_row, field, pad_y, gap)
 }
@@ -659,7 +662,7 @@ pub fn show(
                 label,
                 Align2::RIGHT_CENTER,
                 name,
-                m.font_id(FontSize::Pt12),
+                m.font_id(FontSize::Pt16),
                 name_ink,
                 5,
             );
@@ -674,7 +677,7 @@ pub fn show(
                 label,
                 Align2::RIGHT_TOP,
                 name,
-                m.font_id(FontSize::Pt12),
+                m.font_id(FontSize::Pt16),
                 name_ink,
                 5,
             );
@@ -698,7 +701,7 @@ pub fn show(
         if let Some(&(_, name_rect)) = placed.iter().find(|p| p.0 == HEADER) {
             // One size for all header text (Camila): 12 pt, the name included, truncated where
             // it does not fit rather than shrunk.
-            let font = FontSize::Pt12;
+            let font = FontSize::Pt16;
             let icon_rect = Rect::from_min_size(
                 pos2(name_rect.left(), name_rect.center().y - 8.0),
                 vec2(16.0, 16.0),
@@ -849,7 +852,7 @@ fn strip(
                 let number = (channel + 1).to_string();
                 let menu = ParamMenu::bound(links::has(&linked, 0, MUTE as i32));
                 let b = Button {
-                    font: FontSize::Pt12,
+                    font: FontSize::Pt16,
                     fill_on: c.control_selected.to_color32(),
                     fill_off: c.control_fill.to_color32(),
                     text_on: c.background.to_color32(),
@@ -882,7 +885,7 @@ fn strip(
                 let on = toggle_on(params[3]);
                 let menu = ParamMenu::bound(links::has(&linked, 0, SOLO as i32));
                 let b = Button {
-                    font: FontSize::Pt12,
+                    font: FontSize::Pt16,
                     fill_on: c.accent.to_color32(),
                     fill_off: c.control_fill.to_color32(),
                     text_on: c.text_on_accent.to_color32(),
@@ -1067,7 +1070,7 @@ fn strip(
                     r.center(),
                     Align2::CENTER_CENTER,
                     if on { "On" } else { "Off" },
-                    m.font_id(FontSize::Pt12),
+                    m.font_id(FontSize::Pt16),
                     text_ink.to_color32(),
                 );
                 if response.clicked() {
@@ -1165,7 +1168,7 @@ fn send_tile(
         painter.rect_filled(fill, 1.0, mix(quiet, pointer, 0.4).to_color32());
     }
     let text = rect.translate(vec2(0.0, -1.0));
-    let font = m.font_id(FontSize::Pt12);
+    let font = m.font_id(FontSize::Pt16);
     painter.text(
         text.left_center(),
         Align2::LEFT_CENTER,

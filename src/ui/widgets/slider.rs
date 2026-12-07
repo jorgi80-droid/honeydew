@@ -16,7 +16,7 @@ pub(super) const HALO: f32 = 0.4;
 /// Width of that halo, in device pixels.
 pub(super) const HALO_PX: f32 = 2.0;
 /// A horizontal field's height (Suhina's `FIELD` = 16 pt), and the pan bar's thickness.
-const FIELD_H: f32 = 16.0;
+const FIELD_H: f32 = 20.0;
 const PAN_BAR_H: f32 = 2.0;
 
 /// Suhina's fader curve (`suhina_engine::model::automation::volume_position`): where a volume of `db`
@@ -208,7 +208,7 @@ fn level_or_pan_face(
     } else {
         colors.control_selected.to_color32()
     };
-    let font = m.font_id(FontSize::Pt12);
+    let font = m.font_id(FontSize::Pt16);
     if primary_down_on(ui, response) || hovered(ui, response) {
         painter.rect_filled(
             field.expand(HALO_PX / m.ppp()),
@@ -336,12 +336,12 @@ mod tests {
     }
 
     #[test]
-    fn a_horizontal_field_is_16_pt_tall_and_inset_half_a_u() {
+    fn a_horizontal_field_is_20_pt_tall_and_inset_half_a_u() {
         // The body is the level leaf: 6 U wide, a row tall.
         let body = rect(0.0, 0.0, 6.0 * 32.0, 64.0);
         assert_eq!(
             field_rect(body, 2.0, 32.0),
-            rect(16.0, 24.0, 176.0, 40.0)
+            rect(16.0, 22.0, 176.0, 42.0)
         );
         // A short body keeps its own height.
         let body = rect(0.0, 0.0, 100.0, 10.0);

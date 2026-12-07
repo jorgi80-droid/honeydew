@@ -559,7 +559,7 @@ fn controls_and_labels_show_only_at_c_1() {
 }
 
 #[test]
-fn the_name_is_12_pt_left_after_its_type_icon_in_the_ink_that_reads_on_the_header_fill() {
+fn the_name_is_16_pt_left_after_its_type_icon_in_the_ink_that_reads_on_the_header_fill() {
     let mut rig = Rig::new(true);
     rig.song.channels[2].name = String::new();
     rig.song.add_channel(ChannelKind::EffectTrack);
@@ -827,14 +827,14 @@ fn the_sliders_are_suhina_fields_a_capsule_for_level_a_flat_field_for_pan() {
         !(rig.circles().into_iter())
             .any(|c| pan.contains(c.0) || level.contains(c.0))
     );
-    // The fields: 16 pt tall, centred, 0.5 U in — the level capsule in `controlFill`, the pan field in
+    // The fields: 20 pt tall, centred, 0.5 U in — the level capsule in `controlFill`, the pan field in
     // the pan background.
     let field = |leaf: Rect| {
         r(
             leaf.left() + 0.5 * U,
-            leaf.center().y - 8.0,
+            leaf.center().y - 10.0,
             leaf.right() - 0.5 * U,
-            leaf.center().y + 8.0,
+            leaf.center().y + 10.0,
         )
     };
     assert!(rig.rects().contains(&(field(level), control_fill)));
@@ -844,9 +844,9 @@ fn the_sliders_are_suhina_fields_a_capsule_for_level_a_flat_field_for_pan() {
     assert!(rig.rects().contains(&(
         r(
             pan.center().x.round() - 0.5,
-            pan.center().y + 8.0 - 2.0,
+            pan.center().y + 10.0 - 2.0,
             pan.right() - 0.5 * U,
-            pan.center().y + 8.0
+            pan.center().y + 10.0
         ),
         control_selected
     )));
@@ -1002,19 +1002,19 @@ fn a_module_param_track_shows_a_menu_fill_slider_bound_to_the_param() {
     // Row 2 is the Pan lane (channel scope: no slider), row 3 the module lane.
     let target = module(&rig.song);
     let (pan, module) = (part(RowKind::Sub, 2, SLIDER, HeaderFlags::default()), part(RowKind::Sub, 3, SLIDER, HeaderFlags::default()));
-    // Suhina's field: a 16 pt capsule in `menuFill`, no thumb; the Pan lane has no field at all.
+    // Suhina's field: a 20 pt capsule in `menuFill`, no thumb; the Pan lane has no field at all.
     let field = |leaf: Rect| {
         r(
             leaf.left() + 0.5 * U,
-            leaf.center().y - 8.0,
+            leaf.center().y - 10.0,
             leaf.right() - 0.5 * U,
-            leaf.center().y + 8.0,
+            leaf.center().y + 10.0,
         )
     };
     assert!(rig.rects().contains(&(field(module), menu_fill)));
     assert!(
         !(rig.rects().into_iter())
-            .any(|(rr, _)| rr.height() == 16.0 && pan.contains(rr.center()))
+            .any(|(rr, _)| rr.height() == 20.0 && pan.contains(rr.center()))
     );
     // No thumb on the module slider either.
     assert!(

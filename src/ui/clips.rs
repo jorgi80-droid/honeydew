@@ -2344,7 +2344,7 @@ fn paint_clip(
     if name.width() > 0.0 {
         // One size for all text (Camila): the clip name is always 12 pt, truncated with an
         // ellipsis where it does not fit, never shrunk to fit.
-        let font = m.font_id(FontSize::Pt12);
+        let font = m.font_id(FontSize::Pt16);
         let label = clip_name(channel, lane, clip);
         truncated(
             &body,
@@ -5033,7 +5033,7 @@ mod tests {
     }
 
     #[test]
-    fn the_name_is_12_pt_in_the_body_ink_in_its_name_bar_7_pt_in_with_a_middle_ellipsis()
+    fn the_name_is_16_pt_in_the_body_ink_in_its_name_bar_7_pt_in_with_a_middle_ellipsis()
     {
         let m = m1();
         let theme = theme_by_id(0);
@@ -5045,14 +5045,14 @@ mod tests {
         assert_eq!(text, "Drive : Distortion");
         assert_eq!(
             (color, font),
-            (ink_c.to_color32(), m.font_id(FontSize::Pt12))
+            (ink_c.to_color32(), m.font_id(FontSize::Pt16))
         );
         assert_eq!(at.left(), 107.0);
         assert!((at.center().y - 112.0).abs() < 0.01, "{at:?}");
         // At ppp 2 the 7 pt are 3.5 points, from y0 = 100.5.
         let m2 = Metrics::from_pixels_per_point(2.0, DEFAULT_UI_SCALE);
         let (_, at, _, font) = name_at("Drive : Distortion", 8.0, 0.0, &m2).unwrap();
-        assert_eq!((at.left(), font), (103.5, m2.font_id(FontSize::Pt12)));
+        assert_eq!((at.left(), font), (103.5, m2.font_id(FontSize::Pt16)));
         assert!((at.center().y - 111.5).abs() < 0.01, "{at:?}");
         // Too long for x0 + 5 px … x1 − 2 px (8 beats: 249 px): a middle ellipsis keeping the last 5 characters.
         let long = "Cutoff Frequency : Analog Filter Bank";
