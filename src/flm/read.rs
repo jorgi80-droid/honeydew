@@ -29,8 +29,8 @@ use crate::song::plugin::{self, PluginParam, PluginRef};
 use crate::song::points::{Shape, ShapeKind};
 use crate::song::{
     AutomationTarget, CHANNEL_ID_LIMIT, Channel, ChannelKind, Clip, ClipFileState, DrumGrid,
-    DrumKit, Event, KeyboardState, Lane, LaneKind, MetaState, MidiSend, Modulation, ModuleInstance,
-    PPQ, Raw, RawChunk, SamplerSlot, SendState, Song, SynthKind, TimeSig,
+    DrumKit, Event, FadeShape, KeyboardState, Lane, LaneKind, MetaState, MidiSend, Modulation,
+    ModuleInstance, PPQ, Raw, RawChunk, SamplerSlot, SendState, Song, SynthKind, TimeSig,
 };
 use honeydew_audio::dwp::Cstm;
 
@@ -1137,6 +1137,21 @@ impl Reader {
                     self.charge(2 * child.payload.len(), &child.path)?;
                     clip.file.shapes = shapes(child.payload);
                 }
+                b"HDFd" => {
+                    self.charge(2 * child.payload.len(), &child.path)?;
+                    clip.file.fade_shapes = fade_shapes(child.payload);
+                }
+                // Honeydew's take/link marks: 2 bytes, linked then the take number (0 = none). A reader that does
+                // not know it skips it as an unknown chunk, so old files and old readers are unaffected.
+                b"HDLk" => {
+                    self.charge(2 * child.payload.len(), &child.path)?;
+                    let mut reader = child.reader();
+                    clip.file.linked = reader.u8_or(0) != 0;
+                    clip.file.take = match reader.u8_or(0) {
+                        0 => None,
+                        take => Some(u32::from(take)),
+                    };
+                }
                 b"CLSm" => {
                     let (_, mut sample) = self.slot(&child)?;
                     *next_slot = (*next_slot + 1).min(MAX_ID);
@@ -1168,6 +1183,18 @@ fn shapes(payload: &[u8]) -> Vec<(u32, Shape)> {
     shapes.reverse();
     shapes.retain(|s| s.1 != Shape::default());
     shapes
+}
+
+/// An `HDFd` (`flm::write`): 2 bytes, the fade-in and fade-out shapes as indices into
+/// [`FadeShape::ALL`]; a short payload or an unknown index is the straight line.
+fn fade_shapes(payload: &[u8]) -> [FadeShape; 2] {
+    let shape = |i: usize| {
+        payload
+            .get(i)
+            .and_then(|&b| FadeShape::ALL.get(usize::from(b)).copied())
+            .unwrap_or_default()
+    };
+    [shape(0), shape(1)]
 }
 
 /// `HEAD`; returns @354, the next channel id, `None` when absent (legacy routing).

@@ -88,7 +88,7 @@ fn loop_id(path: &ContentPath) -> Id {
 #[derive(Clone)]
 struct Posted {
     data: Weak<SampleData>,
-    summary: Arc<[Vec<(f32, f32)>]>,
+    summary: Arc<[Vec<(f32, f32, f32)>]>,
 }
 
 /// Hands the waveform of the Slicer `module` (another module is skipped) the loop its `PATH` names, as `samples` holds
@@ -144,12 +144,13 @@ fn waveform(
     let per_column = sample.frames() as f64 / width.max(1) as f64;
     let channels = (std::iter::once(&sample.left).chain(&sample.right)).zip(posted.summary.iter());
     let mut mesh = Mesh::default();
+    // The slot draws peaks only: the RMS band lives in the clips' [`crate::ui::clips::wave_mesh`].
     for ((samples, summary), row) in channels.zip(wave_rows(rect, sample.right.is_some())) {
-        for (i, peak) in peaks(samples, summary, per_column, 0.0, width)
+        for (i, (lo, hi, _rms)) in peaks(samples, summary, per_column, 0.0, width)
             .into_iter()
             .enumerate()
         {
-            add_column(&mut mesh, x0 + i as f32 * px, peak, row, px, ink);
+            add_column(&mut mesh, x0 + i as f32 * px, (lo, hi), row, px, ink);
         }
     }
     painter.add(mesh);

@@ -29,7 +29,8 @@
 //!   and keeps it at the lift; dragging on makes it a marquee instead, and hides the menu. A right click on empty track
 //!   space shows the menu there too.
 //! - A move from a fade handle at the selected audio clip's top corner drags its fade (a Honeydew addition, #216; its zone
-//!   reaches over the track above and comes before the clip's body and handles, [`fades`]).
+//!   reaches over the track above and comes before the clip's body and handles, [`fades`]). A right click on a fade
+//!   handle opens that fade's shape menu ([`Clips::fade_menu`]).
 
 use std::borrow::Cow;
 
@@ -47,12 +48,12 @@ use crate::metrics::{FontSize, Metrics};
 use crate::project_files::ProjectFiles;
 use crate::sample_cache::{self, SampleCache, Waveform};
 use crate::song::{
-    Channel, ChannelKind, Clip, DrumGrid, Event, Lane, LaneKind, MAX_PLAYS_A_PIXEL, PPQ, Song,
-    TimeSig,
+    Channel, ChannelKind, Clip, DrumGrid, Event, FadeShape, Lane, LaneKind, MAX_PLAYS_A_PIXEL,
+    PPQ, Song, TimeSig,
 };
 use crate::theme::{Rgba, Theme, ThemeColors, channel_color};
 use crate::ui::audio_editor::{
-    self, Action, Wave, add_column, columns, stretch_of, stretch_ratio, wave_rows,
+    self, Action, Wave, add_column, column_span, columns, stretch_of, stretch_ratio, wave_rows,
 };
 use crate::ui::automation::pop_scale;
 use crate::ui::buttons::bubble_button;
@@ -365,6 +366,9 @@ pub struct Clips {
     pub(crate) marked: Vec<ClipRef>,
     /// A fade handle's drag ([`fades`]).
     fade: Option<fades::FadeDrag>,
+    /// The fade shape menu: the clip and fade a right click on a fade handle's zone opened it for, at the pointer
+    /// ([`Self::fade_menu`]).
+    fade_menu: Option<(ClipRef, fades::Side, Pos2)>,
 }
 
 /// The channels and tracks a playlist `Delete` left with no clip, by index: the app asks whether they go too.
@@ -533,6 +537,9 @@ impl Clips {
         if self.selected.is_some_and(|r| !kept(r)) {
             self.deselect();
         }
+        if self.fade_menu.is_some_and(|(r, _, _)| !kept(r)) {
+            self.fade_menu = None;
+        }
         self.group.retain(|&r| kept(r));
         // A current track or grid cursor whose track no longer shows moves to the nearest track that does (the one below
         // on a tie): `paste` and `Add clip` go there.
@@ -643,9 +650,14 @@ impl Clips {
                 let wave = audio_wave(&mut app.audio.samples, app.files, clip, tempo);
                 let channel = &app.song.channels[r.channel];
                 let pick = self.pick.filter(|p| p.0 == r).map_or(0, |p| p.1);
+                // Suhina's drawn_muted: the track is muted, or the clip itself is off (or
+                // Preview plays another clip). A muted track's clips go grey like a muted
+                // clip's — body #A9A6A0/#BDBAB4, content stepped back 0.6 — but carry no
+                // mute mark (the mark is only for a clip muted itself; see paint_clip).
+                let track_muted = channel.params.0[2] > 0.5;
                 let look = Look {
                     current: current == Some(r),
-                    dimmed: clip.muted || silent,
+                    dimmed: clip.muted || track_muted || silent,
                     picked: (self.selected == Some(r) && !body).then_some(pick),
                 };
                 if look.current {
@@ -815,6 +827,16 @@ impl Clips {
         }) {
             self.insert = None;
         }
+        // A right click on a fade handle's zone opens that fade's shape menu, not the insert menu: the lane's
+        // right click above already set `insert` this frame, so it goes here, before the menu shows.
+        let secondary = ui.input(|i| i.pointer.secondary_pressed());
+        if secondary
+            && let Some(p) = pos
+            && let Some(&(r, side, _)) = fade_zones.iter().find(|z| z.2.contains(p))
+        {
+            self.fade_menu = Some((r, side, p));
+            self.insert = None;
+        }
         let (on_menu, picker) = self.insert_menu(ui, app, grid, rows, axis, (snap, bar), pressed);
         if on_menu {
             landed = None;
@@ -971,6 +993,7 @@ impl Clips {
             self.released = let_go.or(self.released);
         }
         let more = self.more_menu(ui, app);
+        self.fade_menu(ui, app, grid);
         button.or(nav).or(picker).or(more)
     }
 
@@ -1779,6 +1802,12 @@ impl Clips {
                     clip.muted = muted;
                     changed
                 }
+                (Some(op @ (MoreOp::Link | MoreOp::Unlink)), Some(clip)) => {
+                    let linked = op == MoreOp::Link;
+                    let changed = clip.file.linked != linked;
+                    clip.file.linked = linked;
+                    changed
+                }
                 _ => false,
             };
         }
@@ -1795,6 +1824,43 @@ impl Clips {
         }
         (result.selected == Some(MoreOp::ReplaceSample))
             .then(|| Nav::Open(Overlay::ReplaceSamplePicker(first.into())))
+    }
+
+    /// The fade shape menu ([`fades::shape_label`]): a right click on a fade handle's zone opens it at the pointer,
+    /// and picking a shape sets that fade's shape on the clip (one undo step, through `song_edited`). A click
+    /// outside it, or Escape, closes it without changing anything; picking the shape it already has changes nothing.
+    fn fade_menu(&mut self, ui: &egui::Ui, app: &mut AppCtx, grid: Rect) {
+        let Some((r, side, at)) = self.fade_menu else {
+            return;
+        };
+        let Some(clip) = find(app.song, r) else {
+            self.fade_menu = None;
+            return;
+        };
+        let current = fades::shape(clip, side);
+        let items: Vec<PopupItem<FadeShape>> = FadeShape::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &shape)| {
+                let mut item = PopupItem::new(shape, 0, i, fades::shape_label(shape));
+                item.current = shape == current;
+                item
+            })
+            .collect();
+        let result = popup::show(ui.ctx(), Id::new("clip_fade_shape"), at, grid, &items, &app.cx);
+        if result.close {
+            self.fade_menu = None;
+            // Nothing else redraws the playlist without the popup.
+            ui.ctx().request_repaint();
+        }
+        if let Some(shape) = result.selected
+            && shape != current
+            && let Some(clip) = find_mut(app.song, r)
+            && fades::set_shape(clip, side, shape)
+        {
+            app.song_edited(true);
+            self.fade_menu = None;
+        }
     }
 
     /// The audio clip `r`'s `More...` picks (#91): `Chop...` and `Match tempo...` (and `Detect key...`, #162, #206)
@@ -2252,6 +2318,9 @@ struct Look {
 ///    (FLM's thick bars) centred on their pitch rows; the waveform is a solid shape with a 1 pt
 ///    centre line per stereo lane. A loop narrower than a pixel draws no repeats, and a collapsed
 ///    track's clip none (#83): its name alone.
+/// 5. its take and link marks ([`paint_take_marker`], [`paint_link_marker`], Suhina #989/#1414): three stacked lines
+///    in the lower left for a comp part, two chain links in the lower right for a linked copy — drawn last, after the
+///    selected outline, in the body's readable ink.
 #[allow(clippy::too_many_arguments)]
 fn paint_clip(
     painter: &Painter,
@@ -2379,8 +2448,9 @@ fn paint_clip(
         body.vline(
             x,
             b.top()..=b.bottom(),
-            // Suhina's paint_clip: the seam is a 1.0 pt line, not a device pixel.
-            Stroke::new(1.0, mix(body_color, ink, 0.5).to_color32()),
+            // Suhina's paint_clip: the seam is a 1.0 pt line in mix(body, line_ink, 0.5),
+            // where line_ink is itself mix(body, ink, 0.5) — so ~75 % body, not 50/50.
+            Stroke::new(1.0, mix(body_color, mix(body_color, ink, 0.5), 0.5).to_color32()),
         );
         if pass_w < 64.0 {
             continue;
@@ -2459,6 +2529,53 @@ fn paint_clip(
             Stroke::new(1.0, mix(body_color, ink, 0.45).to_color32()),
             StrokeKind::Inside,
         );
+    }
+    // Suhina's paint_clip ends with the take and link marks, after the selected outline, in the body's readable ink:
+    // a comp part's stacked lines in the lower left, a linked copy's chain links in the lower right.
+    if clip.file.take.is_some() {
+        paint_take_marker(&body, b, ink.to_color32());
+    }
+    if clip.file.linked {
+        paint_link_marker(&body, b, ink.to_color32());
+    }
+}
+
+/// Suhina's `paint_take_marker` (`clip.rs` #989): the small mark in a clip's lower left corner that says it holds
+/// takes — three stacked lines. Only on a clip at least 16 pt tall and 14 pt wide.
+fn paint_take_marker(painter: &Painter, rect: Rect, ink: Color32) {
+    if rect.height() < 16.0 || rect.width() < 14.0 {
+        return;
+    }
+    let left = rect.left() + 4.0;
+    stacked_lines(
+        painter,
+        egui::Rangef::new(left, left + 7.0),
+        rect.bottom() - 4.0,
+        3.0,
+        Stroke::new(1.0, ink),
+    );
+}
+
+/// Suhina's `stacked_lines`: three stacked lines across `x`, the lowest at `bottom` and `gap` apart. The lowest is
+/// snapped to a pixel once and the gap is whole, so the lines are evenly spaced wherever `bottom` falls.
+fn stacked_lines(painter: &Painter, x: egui::Rangef, bottom: f32, gap: f32, stroke: Stroke) {
+    let (bottom, gap) = (bottom.round() - 0.5, gap.round().max(2.0));
+    for line in 0..3 {
+        painter.hline(x, bottom - line as f32 * gap, stroke);
+    }
+}
+
+/// Suhina's `paint_link_marker` (`clip.rs` #1414): the small mark in a clip's lower right corner that says it is a
+/// linked copy — two links of a chain. Only on a clip at least 16 pt tall and 24 pt wide.
+fn paint_link_marker(painter: &Painter, rect: Rect, ink: Color32) {
+    if rect.height() < 16.0 || rect.width() < 24.0 {
+        return;
+    }
+    let center = pos2(rect.right() - 10.0, rect.bottom() - 6.0);
+    let stroke = Stroke::new(1.0, ink);
+    for dx in [-2.5, 2.5] {
+        let link = Rect::from_center_size(center + vec2(dx, 0.0), vec2(6.0, 4.0));
+        painter.rect_stroke(link, 2.0, stroke, StrokeKind::Inside);
     }
 }
 
@@ -2634,7 +2751,7 @@ const STEREO_MIN_HEIGHT: f32 = 40.0;
 /// An audio clip's waveform in `area` in `ink`, by the audio editor's laws (a column a device pixel from min/max peaks,
 /// mono centred at h/2 with scale h/2, stereo in halves with a 2 pt gap between the lanes and only when the area is at
 /// least 40 pt tall, a column under a pixel a pixel line, a reversed sample mirrored, Speed and a SYNC stretch in the
-/// scale; peaks at 55 %): each loop pass from its start, up to the sample's end or the loop's, as the notes repeat. A
+/// scale; peaks at 55 % with the RMS band at full strength inside them): each loop pass from its start, up to the sample's end or the loop's, as the notes repeat. A
 /// loop narrower than a pixel draws nothing. A sample with no frames draws a 1 pt hairline at the area's centre.
 /// A column reads the sample's summary where it covers whole blocks ([`columns`]), so it costs at most 2·256 frames.
 fn waveform(
@@ -2695,9 +2812,10 @@ fn waveform(
 }
 
 /// The waveform's columns: `width` device-pixel columns (`px` wide) from `x0`, the first at content beat `left` and
-/// each `beats_per_px` on, of every channel ([`columns`]) about its row of `rows` ([`wave_rows`]), in `peak` at 55 %
-/// and `rms` at full strength. There is no RMS data to draw yet — `rms` is reserved for it, and no RMS is invented
-/// here. The sample strip draws its whole file with them too (Honeydew change, #124).
+/// each `beats_per_px` on, of every channel ([`columns`]) about its row of `rows` ([`wave_rows`]), the peaks in `peak`
+/// at 55 % and the RMS band in `rms` at full strength (Suhina's `kit/waveform.rs`: the peaks lighter, the RMS band in
+/// the colour itself, the band inside the peak span, a plain strip). The sample strip draws its whole file with them
+/// too (Honeydew change, #124).
 pub(crate) fn wave_mesh(
     source: &Waveform,
     wave: Wave,
@@ -2707,14 +2825,23 @@ pub(crate) fn wave_mesh(
     peak: Color32,
     rms: Color32,
 ) -> Mesh {
-    // Peaks at 55 %; `rms` stays for the RMS pass once the sample carries RMS data.
-    let _ = rms;
     let peak_ink = peak.gamma_multiply(0.55);
     let mut mesh = Mesh::default();
     for ((samples, summary), &row) in source.channels().zip(rows) {
         let cols = columns(samples, summary, wave, left, beats_per_px, width);
-        for (i, peak) in cols.into_iter().enumerate() {
-            add_column(&mut mesh, x0 + i as f32 * px, peak, row, px, peak_ink);
+        for (i, (lo, hi, _)) in cols.iter().enumerate() {
+            add_column(&mut mesh, x0 + i as f32 * px, (*lo, *hi), row, px, peak_ink);
+        }
+        for (i, (lo, hi, r)) in cols.iter().enumerate() {
+            // The RMS band inside the peak span, clamped to the peak's reach (Suhina's `envelope`: the rms, at
+            // most the peak's magnitude, drawn ±rms): one plain quad a column, like Suhina's `band` — no feather,
+            // so silence still shows as a 1 px line at the lane's centre.
+            let r = r.min(lo.abs().max(hi.abs()));
+            let span = column_span(-r, r, row.0, row.1, px);
+            mesh.add_colored_rect(
+                Rect::from_x_y_ranges(x0 + i as f32 * px..=x0 + (i + 1) as f32 * px, span),
+                rms,
+            );
         }
     }
     mesh
@@ -3373,6 +3500,10 @@ pub enum MoreOp {
     Combine,
     Mute,
     Unmute,
+    /// A linked copy's mark (Suhina #1414): `Link` marks the clip linked, `Unlink` clears it. The mark itself is
+    /// [`paint_link_marker`]; there is no shared-content editing behind it yet.
+    Link,
+    Unlink,
     ReplaceSample,
     /// #91: `Match tempo...` and `Chop...` open their pages.
     MatchTempo,
@@ -3584,6 +3715,8 @@ pub fn more_items(clips: &[&Clip], playhead: u64, combine: bool) -> Vec<PopupIte
         (MoreOp::Combine, "Combine", combine),
         (MoreOp::Mute, "Mute", any(&|c| !c.muted)),
         (MoreOp::Unmute, "Unmute", any(&|c| c.muted)),
+        (MoreOp::Link, "Link", any(&|c| !c.file.linked)),
+        (MoreOp::Unlink, "Unlink", any(&|c| c.file.linked)),
     ]
     .into_iter()
     .chain(
@@ -4491,7 +4624,7 @@ mod tests {
                 .map(|i| (i.label.to_string(), !i.disabled))
                 .collect::<Vec<_>>()
         };
-        let pairs = |v: [(&str, bool); 5]| v.map(|(l, e)| (l.to_string(), e)).to_vec();
+        let pairs = |v: [(&str, bool); 7]| v.map(|(l, e)| (l.to_string(), e)).to_vec();
         let mut looping = clip(512, 6.0, 4.0, 0.0);
         assert_eq!(
             enabled(&looping, 600),
@@ -4501,6 +4634,8 @@ mod tests {
                 ("Combine", false),
                 ("Mute", true),
                 ("Unmute", false),
+                ("Link", true),
+                ("Unlink", false),
             ])
         );
         looping.muted = true;
@@ -4512,12 +4647,27 @@ mod tests {
                 ("", false),
                 ("Mute", false),
                 ("Unmute", true),
+                ("Link", true),
+                ("Unlink", false),
             ])[3..]
+        );
+        looping.file.linked = true;
+        assert_eq!(
+            enabled(&looping, 600),
+            pairs([
+                ("Slice", true),
+                ("Unlink loop", true),
+                ("Combine", false),
+                ("Mute", false),
+                ("Unmute", true),
+                ("Link", false),
+                ("Unlink", true),
+            ])
         );
         // The playhead on the clip's start is not inside it, and a single pass does not loop.
         let one_pass = enabled(&clip(512, 0.0, 4.0, 0.0), 512);
         let on: Vec<_> = one_pass.iter().map(|(_, on)| *on).collect();
-        assert_eq!(on, [false, false, false, true, false]);
+        assert_eq!(on, [false, false, false, true, false, true, false]);
     }
 
     // ---- the floating row: showing, hiding and placement ----
@@ -5492,6 +5642,9 @@ mod tests {
         let columns = |lane: &Lane, reversed, look, ink: Color32| -> (Vec<(f32, Rangef)>, Texts) {
             let (_, texts, _) = painted_with(lane, Some((&data, wave(reversed))), look);
             let quads = wave_quads(lane, (&data, wave(reversed)), look);
+            // The quads in `ink` are the RMS band (full strength; the peaks are at 55 %): one plain quad a
+            // column, so these are the columns' RMS spans — here the same as the peak spans, two frames of the
+            // same magnitude a column.
             let cols = (quads.iter().filter(|f| f.1 == ink))
                 .map(|(r, _)| {
                     assert_eq!(r.width(), 1.0);
@@ -5520,6 +5673,13 @@ mod tests {
             .map(|x| if x < 132.0 { loud(x) } else { soft(x) })
             .collect();
         assert_eq!(cols, want);
+        // The peaks draw at 55 % beside the RMS band: two feathered quads a column (the middle rect and the
+        // bottom gradient; the top gradient's first vertex is transparent).
+        let peak_quads = wave_quads(&lane, (&data, wave(false)), plain)
+            .into_iter()
+            .filter(|q| q.1 == ink.gamma_multiply(0.55))
+            .count();
+        assert_eq!(peak_quads, 2 * 64);
         // Reversed: mirrored.
         let (cols, _) = columns(&lane, true, plain, ink);
         assert_eq!((cols[0], cols[63]), (soft(100.0), loud(163.0)));
@@ -5552,8 +5712,8 @@ mod tests {
 
     #[test]
     fn a_long_samples_miniature_reads_its_summary_not_its_frames() {
-        // 2^20 silent frames under a summary saying ±0.5: a scan of the frames would draw the centre line. 32 768
-        // frames a beat at 32 points a beat: 1024 frames, four summary pairs, a column.
+        // 2^20 silent frames under a summary saying ±0.5 at rms 0.5: a scan of the frames would draw the centre line. 32 768
+        // frames a beat at 32 points a beat: 1024 frames, four summary triples, a column.
         let frames = 1 << 20;
         let data = Arc::new(SampleData {
             sample_rate: 44_100,
@@ -5561,7 +5721,7 @@ mod tests {
             right: None,
             ..Default::default()
         });
-        let summary = vec![(-0.5, 0.5); frames / honeydew_audio::sample_edit::SUMMARY_FRAMES];
+        let summary = vec![(-0.5, 0.5, 0.5); frames / honeydew_audio::sample_edit::SUMMARY_FRAMES];
         let source = Waveform {
             data,
             summary: vec![summary].into(),

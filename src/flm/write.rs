@@ -16,8 +16,9 @@ use super::chunk::{
 };
 use super::read::{check_cstm, decode_events, writable};
 use crate::song::{
-    AutomationTarget, CHANNEL_ID_LIMIT, Channel, ChannelKind, Clip, DrumKit, Event, Lane, LaneKind,
-    ModuleInstance, PPQ, RawChunk, SamplerSlot, SendState, Song, TEMPO_TARGET, output_bus,
+    AutomationTarget, CHANNEL_ID_LIMIT, Channel, ChannelKind, Clip, DrumKit, Event, FadeShape,
+    Lane, LaneKind, ModuleInstance, PPQ, RawChunk, SamplerSlot, SendState, Song, TEMPO_TARGET,
+    output_bus,
 };
 
 /// Writes `song`. Fails only on a song no reader result can be: a first channel that is not the master with id 0,
@@ -596,6 +597,26 @@ fn write_clip(
                 writer.u32(tick)?;
                 writer.u8(shape.kind as u8)?;
                 writer.u8(shape.tension)?;
+            }
+            Ok(())
+        })?;
+    }
+    // Honeydew's take/link marks, none on a plain clip: an `HDLk`, which a reader that does not know it skips as an
+    // unknown chunk. Two bytes: linked, then the take number (0 = none; a take past 255 writes as 255).
+    if clip.file.linked || clip.file.take.is_some() {
+        writer.chunk(*b"HDLk", |writer| {
+            writer.u8(clip.file.linked.into())?;
+            writer.u8(clip.file.take.map_or(0, |take| take.min(255) as u8))?;
+            Ok(())
+        })?;
+    }
+    // Honeydew's fade shapes, neither the straight line: an `HDFd`, which a reader that does not know it skips as an
+    // unknown chunk (and draws the fades as lines). Two bytes, the fade-in and fade-out shapes as indices into
+    // [`FadeShape::ALL`].
+    if clip.file.fade_shapes != [FadeShape::default(); 2] {
+        writer.chunk(*b"HDFd", |writer| {
+            for shape in clip.file.fade_shapes {
+                writer.u8(shape.index())?;
             }
             Ok(())
         })?;

@@ -464,6 +464,158 @@ pub struct LaneFileState {
     pub desc_extra: Vec<u8>,
 }
 
+/// The shape of a fade's gain over its length (Suhina's `FadeShape`, `crates/model/src/lib.rs`): the same six
+/// shapes, the same gain laws, ported verbatim. `Linear` is the default: the straight line the fades drew before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FadeShape {
+    /// `t`: a straight line in amplitude.
+    #[default]
+    Linear,
+    /// `sin(π t / 2)`: −3 dB half-way, so a fade-out and a fade-in over each other keep the power.
+    EqualPower,
+    /// `1 − (1 − t)²`: rises quickly, then levels off.
+    Fast,
+    /// `t²`: stays low, then rises.
+    Slow,
+    /// `t² (3 − 2t)`: flat at both ends.
+    SCurve,
+    /// Raised cosine with an exponential tension bend.
+    Cosine,
+}
+
+impl FadeShape {
+    pub const ALL: [FadeShape; 6] =
+        [Self::Linear, Self::EqualPower, Self::Fast, Self::Slow, Self::SCurve, Self::Cosine];
+
+    /// The name used in project files.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::EqualPower => "equal_power",
+            Self::Fast => "fast",
+            Self::Slow => "slow",
+            Self::SCurve => "s_curve",
+            Self::Cosine => "cosine",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// The index of `self` in [`Self::ALL`], for the `HDFd` record.
+    pub fn index(self) -> u8 {
+        Self::ALL.iter().position(|&s| s == self).map_or(0, |i| i as u8)
+    }
+
+    /// The gain at `t` raised to `exponent` (a curve's [`FadeCurve::exponent`]), 0 … 1.
+    pub fn gain_bent(self, t: f64, exponent: f64) -> f64 {
+        let shaped = self.gain(t);
+        // SPDX-SnippetBegin
+        // SPDX-SnippetCopyrightText: 2026 ItsAlphaNeon
+        // SPDX-License-Identifier: GPL-3.0-or-later
+        // From Lemon Studio crates/os-model/src/lib.rs (fade_curve) at
+        // 011a03f23d9db7f10f07cd7d165cc978a9dda263; the tension law written over Suhina's
+        // normalized curve, with bounded inputs.
+        if self == Self::Cosine && exponent != 1.0 {
+            let base = if exponent < 1.0 { 1.0 / exponent } else { exponent };
+            let squared = base * base;
+            let fourth = squared * squared;
+            let eighth = fourth * fourth;
+            let q = eighth * eighth;
+            if q - 1.0 < 1e-6 {
+                return shaped;
+            }
+            return if exponent < 1.0 {
+                (q - q.powf(1.0 - shaped)) / (q - 1.0)
+            } else {
+                (q.powf(shaped) - 1.0) / (q - 1.0)
+            };
+        }
+        // SPDX-SnippetEnd
+        if exponent == 1.0 { shaped } else { shaped.powf(exponent) }
+    }
+
+    /// The gain at `t` (0 at the silent end of the fade, 1 at full level), 0 … 1.
+    pub fn gain(self, t: f64) -> f64 {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        match self {
+            Self::Linear => t,
+            Self::EqualPower => (t * std::f64::consts::FRAC_PI_2).sin(),
+            Self::Fast => 1.0 - (1.0 - t) * (1.0 - t),
+            Self::Slow => t * t,
+            Self::SCurve => t * t * (3.0 - 2.0 * t),
+            Self::Cosine => (1.0 - (t * std::f64::consts::PI).cos()) * 0.5,
+        }
+    }
+}
+
+/// How one fade rises: a shape, bent by `curve` (−1 … +1, 0 the shape exactly). The gain is
+/// `shape(t)^(4^(−curve))`, except cosine's exponential tension: + starts faster, − slower.
+/// (Suhina's `FadeCurve`, `crates/model/src/lib.rs`.) Honeydew stores no bend yet: the curve handle is drawn but
+/// not dragged, so every stored curve is 0 and `gain` is the shape exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FadeCurve {
+    pub shape: FadeShape,
+    pub curve: f64,
+}
+
+impl FadeCurve {
+    /// Whether the curve is a number within −1 … +1.
+    pub fn is_valid(&self) -> bool {
+        (-1.0..=1.0).contains(&self.curve)
+    }
+
+    /// The power the shape is raised to, `4^(−curve)`: 1 at curve 0 (and for a curve that is not
+    /// a number), ¼ … 4 otherwise. Worked out once per clip, not per frame.
+    pub fn exponent(&self) -> f64 {
+        if self.curve == 0.0 || !self.curve.is_finite() {
+            1.0
+        } else {
+            4f64.powf(-self.curve.clamp(-1.0, 1.0))
+        }
+    }
+
+    /// The gain at `t` (0 at the silent end of the fade, 1 at full level), 0 … 1.
+    pub fn gain(&self, t: f64) -> f64 {
+        self.shape.gain_bent(t, self.exponent())
+    }
+
+    /// The curve that puts the gain half-way through a fade of `shape` at `gain`: what a curve
+    /// handle dragged to that height sets. Within −1 … +1; 0 when `gain` is not a number.
+    pub fn through(shape: FadeShape, gain: f64) -> f64 {
+        let half = shape.gain(0.5);
+        if !gain.is_finite() {
+            return 0.0;
+        }
+        if gain <= 0.0 {
+            return -1.0;
+        }
+        if gain >= 1.0 {
+            return 1.0;
+        }
+        if (gain - half).abs() < 1e-12 {
+            return 0.0;
+        }
+        if shape == FadeShape::Cosine {
+            let mut low = -1.0;
+            let mut high = 1.0;
+            for _ in 0..48 {
+                let mid = (low + high) * 0.5;
+                if (Self { shape, curve: mid }).gain(0.5) < gain {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            return (low + high) * 0.5;
+        }
+        // gain = half^(4^(−curve)), so 4^(−curve) = ln gain / ln half.
+        let curve = -((gain.ln() / half.ln()).ln() / 4f64.ln());
+        if curve.is_finite() { curve.clamp(-1.0, 1.0) } else { 0.0 }
+    }
+}
+
 /// `CLIP` fields beyond the clip model.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClipFileState {
@@ -483,6 +635,15 @@ pub struct ClipFileState {
     /// `HDSh` (Honeydew's own): on an automation clip, the shape of each segment that is not the straight line, by the
     /// tick of its point (sorted, one per tick: the last point at a tick starts the segment that has a length).
     pub shapes: Vec<(u32, honeydew_audio::automation::Shape)>,
+    /// `HDLk` (Honeydew's own): the number of the take this clip was comped from, from 1; `None` = not a comp part.
+    /// Honeydew has no comping yet, so nothing sets this — the take mark only shows once a take is set.
+    pub take: Option<u32>,
+    /// `HDLk` (Honeydew's own): a linked copy — its content is shared with another clip. Set by the playlist's
+    /// `More...` Link / Unlink; edits to one copy do not yet reach the other.
+    pub linked: bool,
+    /// `HDFd` (Honeydew's own): an audio clip's fade shapes, [in, out] ([`FadeShape`]); `Linear` is the straight
+    /// line the fades drew before, and a clip with both `Linear` writes no `HDFd`.
+    pub fade_shapes: [FadeShape; 2],
 }
 
 impl Default for ClipFileState {
@@ -495,6 +656,9 @@ impl Default for ClipFileState {
             header_extra: Vec::new(),
             raw_events: Raw::default(),
             shapes: Vec::new(),
+            take: None,
+            linked: false,
+            fade_shapes: [FadeShape::default(); 2],
         }
     }
 }

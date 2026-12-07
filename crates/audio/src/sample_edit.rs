@@ -161,29 +161,39 @@ fn fade(ch: &mut [Vec<f32>], r: Range<usize>, gain: impl Fn(f64) -> f64) {
     }
 }
 
-/// Frames each pair of a waveform summary ([`summarize`]) covers.
+/// Frames each triple of a waveform summary ([`summarize`]) covers.
 pub const SUMMARY_FRAMES: usize = 256;
 
-/// One channel's waveform summary: (min, max) over every [`SUMMARY_FRAMES`] frames, the last pair over what is left.
-/// [`peaks`] reads the pairs of the blocks a column covers whole, not their frames.
-pub fn summarize(samples: &[f32]) -> Vec<(f32, f32)> {
-    (samples.chunks(SUMMARY_FRAMES))
-        .map(|c| (c.iter()).fold((c[0], c[0]), |(a, b), &s| (a.min(s), b.max(s))))
-        .collect()
+/// One channel's waveform summary: (min, max, rms) over every [`SUMMARY_FRAMES`] frames, the last triple over what
+/// is left. The rms is the root mean square of the frames, as Suhina's `kit/waveform.rs` `Bucket` has it:
+/// `sqrt(mean(x²))`, the squares summed in f64, a non-finite frame counting as silence. [`peaks`] reads the triples
+/// of the blocks a column covers whole, not their frames.
+pub fn summarize(samples: &[f32]) -> Vec<(f32, f32, f32)> {
+    samples.chunks(SUMMARY_FRAMES).map(|c| {
+        let (mut min, mut max, mut squares) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f64);
+        for &s in c {
+            let s = if s.is_finite() { s } else { 0.0 };
+            min = min.min(s);
+            max = max.max(s);
+            squares += f64::from(s) * f64::from(s);
+        }
+        (min, max, (squares / c.len() as f64).sqrt() as f32)
+    }).collect()
 }
 
-/// The waveform's (min, max) per pixel column x, over the frames at positions in
+/// The waveform's (min, max, rms) per pixel column x, over the frames at positions in
 /// [first + x·fpp, first + (x + 1)·fpp). A column narrower than a frame takes the frame under its left edge; a column
-/// with no frame (before 0 or past the end) is (0, 0). `summary` is the channel's [`summarize`] (or empty): a column
-/// reads the pairs of the blocks it covers whole and the frames of its two ends, so it costs at most
-/// 2·[`SUMMARY_FRAMES`] frames and fpp/[`SUMMARY_FRAMES`] pairs whatever the zoom, for the same result as its frames.
+/// with no frame (before 0 or past the end) is (0, 0, 0). `summary` is the channel's [`summarize`] (or empty): a column
+/// reads the triples of the blocks it covers whole and the frames of its two ends, so it costs at most
+/// 2·[`SUMMARY_FRAMES`] frames and fpp/[`SUMMARY_FRAMES`] triples whatever the zoom, for the same min/max as its
+/// frames and the same rms up to the float rounding of the stored triples (each block's rms is an f32).
 pub fn peaks(
     samples: &[f32],
-    summary: &[(f32, f32)],
+    summary: &[(f32, f32, f32)],
     frames_per_px: f64,
     first: f64,
     width: usize,
-) -> Vec<(f32, f32)> {
+) -> Vec<(f32, f32, f32)> {
     let edge = |x: usize| first + x as f64 * frames_per_px;
     (0..width)
         .map(|x| {
@@ -198,7 +208,7 @@ pub fn peaks(
                 (hi.max(0.0) as usize).min(samples.len()),
             );
             if lo >= hi {
-                return (0.0, 0.0);
+                return (0.0, 0.0, 0.0);
             }
             let (b0, b1) = (lo.div_ceil(SUMMARY_FRAMES), hi / SUMMARY_FRAMES);
             let whole = summary.get(b0..b1).filter(|w| !w.is_empty());
@@ -206,12 +216,33 @@ pub fn peaks(
                 Some(_) => [lo..b0 * SUMMARY_FRAMES, b1 * SUMMARY_FRAMES..hi],
                 None => [lo..hi, hi..hi],
             };
-            let frames = ends
-                .into_iter()
-                .flat_map(|r| samples[r].iter().map(|&s| (s, s)));
-            (frames.chain(whole.into_iter().flatten().copied()))
-                .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
-                .unwrap_or((0.0, 0.0))
+            // (min, max, sum of squares, frames): the ends from their frames, the whole blocks from their
+            // triples — a block's rms squared, weighted by the frames it covers (the last block may be short).
+            let (mut min, mut max, mut squares, mut count) =
+                (f32::INFINITY, f32::NEG_INFINITY, 0.0f64, 0u64);
+            for range in ends {
+                for &s in &samples[range] {
+                    let s = if s.is_finite() { s } else { 0.0 };
+                    min = min.min(s);
+                    max = max.max(s);
+                    squares += f64::from(s) * f64::from(s);
+                    count += 1;
+                }
+            }
+            if let Some(whole) = whole {
+                for (i, &(blo, bhi, brms)) in whole.iter().enumerate() {
+                    min = min.min(blo);
+                    max = max.max(bhi);
+                    let frames = ((b0 + i + 1) * SUMMARY_FRAMES).min(samples.len())
+                        - (b0 + i) * SUMMARY_FRAMES;
+                    squares += f64::from(brms) * f64::from(brms) * frames as f64;
+                    count += frames as u64;
+                }
+            }
+            if count == 0 {
+                return (0.0, 0.0, 0.0);
+            }
+            (min, max, (squares / count as f64).sqrt() as f32)
         })
         .collect()
 }

@@ -348,11 +348,17 @@ fn the_wave_scale_includes_speed_and_stretch() {
 #[test]
 fn waveform_columns_are_the_peaks_mirrored_for_a_reversed_sample() {
     let ramp: Vec<f32> = (0..8).map(|i| i as f32).collect();
-    // 2 frames a column: 1 frame a beat, half a beat a column.
+    // 2 frames a column: 1 frame a beat, half a beat a column. The rms of [a, b] is sqrt((a² + b²) / 2).
+    let rms = |a: f64, b: f64| ((a * a + b * b) / 2.0).sqrt() as f32;
     let w = Wave::new(8, 1, 60.0, 0.5, 1.0, false);
     assert_eq!(
         columns(&ramp, &[], w, 0.0, 2.0, 4),
-        [(0.0, 1.0), (2.0, 3.0), (4.0, 5.0), (6.0, 7.0)]
+        [
+            (0.0, 1.0, rms(0.0, 1.0)),
+            (2.0, 3.0, rms(2.0, 3.0)),
+            (4.0, 5.0, rms(4.0, 5.0)),
+            (6.0, 7.0, rms(6.0, 7.0)),
+        ]
     );
     assert_eq!(
         columns(&ramp, &[], w, 1.0, 2.0, 2),
@@ -364,10 +370,15 @@ fn waveform_columns_are_the_peaks_mirrored_for_a_reversed_sample() {
     };
     assert_eq!(
         columns(&ramp, &[], rev, 0.0, 2.0, 4),
-        [(6.0, 7.0), (4.0, 5.0), (2.0, 3.0), (0.0, 1.0)]
+        [
+            (6.0, 7.0, rms(6.0, 7.0)),
+            (4.0, 5.0, rms(4.0, 5.0)),
+            (2.0, 3.0, rms(2.0, 3.0)),
+            (0.0, 1.0, rms(0.0, 1.0)),
+        ]
     );
     // Past the end: nothing (the editor clips to the sample's extent).
-    assert_eq!(columns(&ramp, &[], rev, 2.0, 2.0, 4)[3], (0.0, 0.0));
+    assert_eq!(columns(&ramp, &[], rev, 2.0, 2.0, 4)[3], (0.0, 0.0, 0.0));
     assert_eq!(columns(&ramp, &[], w, 2.0, 2.0, 4)[3], (0.0, 0.0));
 }
 

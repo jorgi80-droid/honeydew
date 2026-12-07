@@ -258,34 +258,71 @@ fn fades_are_linear_k_over_n() {
 #[test]
 fn peaks_of_a_ramp() {
     let ramp: Vec<f32> = (0..10).map(|i| i as f32).collect();
-    // Two frames per pixel.
+    // Two frames per pixel; the rms of [a, b] is sqrt((a² + b²) / 2), in f64 like `peaks` computes it.
+    let rms = |a: f64, b: f64| ((a * a + b * b) / 2.0).sqrt() as f32;
     assert_eq!(
         peaks(&ramp, &[], 2.0, 0.0, 5),
-        [(0.0, 1.0), (2.0, 3.0), (4.0, 5.0), (6.0, 7.0), (8.0, 9.0)]
+        [
+            (0.0, 1.0, rms(0.0, 1.0)),
+            (2.0, 3.0, rms(2.0, 3.0)),
+            (4.0, 5.0, rms(4.0, 5.0)),
+            (6.0, 7.0, rms(6.0, 7.0)),
+            (8.0, 9.0, rms(8.0, 9.0)),
+        ]
     );
     // Columns cover the frames whose positions fall in [x·fpp, (x+1)·fpp).
+    let rms3 = |a: f64, b: f64, c: f64| ((a * a + b * b + c * c) / 3.0).sqrt() as f32;
     assert_eq!(
         peaks(&ramp, &[], 2.5, 0.0, 4),
-        [(0.0, 2.0), (3.0, 4.0), (5.0, 7.0), (8.0, 9.0)]
+        [
+            (0.0, 2.0, rms3(0.0, 1.0, 2.0)),
+            (3.0, 4.0, rms(3.0, 4.0)),
+            (5.0, 7.0, rms3(5.0, 6.0, 7.0)),
+            (8.0, 9.0, rms(8.0, 9.0)),
+        ]
     );
-    // A scroll offset, and columns past the end are (0, 0).
+    // A scroll offset, and columns past the end are (0, 0, 0).
     assert_eq!(
         peaks(&ramp, &[], 3.0, 4.0, 3),
-        [(4.0, 6.0), (7.0, 9.0), (0.0, 0.0)]
+        [
+            (4.0, 6.0, rms3(4.0, 5.0, 6.0)),
+            (7.0, 9.0, rms3(7.0, 8.0, 9.0)),
+            (0.0, 0.0, 0.0),
+        ]
     );
     // Narrower than a frame: the frame under the column.
     assert_eq!(
         peaks(&ramp, &[], 0.5, 1.0, 4),
-        [(1.0, 1.0), (1.0, 1.0), (2.0, 2.0), (2.0, 2.0)]
+        [
+            (1.0, 1.0, 1.0),
+            (1.0, 1.0, 1.0),
+            (2.0, 2.0, 2.0),
+            (2.0, 2.0, 2.0),
+        ]
     );
     // Before the start (a mirrored view can begin there).
     assert_eq!(
         peaks(&[1.0, 2.0, 3.0], &[], 2.0, -3.0, 3),
-        [(0.0, 0.0), (1.0, 1.0), (2.0, 3.0)]
+        [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0), (2.0, 3.0, rms(2.0, 3.0))]
     );
     // Min and max of a falling, sign-changing column.
     let wave = [0.5f32, -0.25, 0.75, -1.0];
-    assert_eq!(peaks(&wave, &[], 4.0, 0.0, 1), [(-1.0, 0.75)]);
+    assert_eq!(
+        peaks(&wave, &[], 4.0, 0.0, 1),
+        [(-1.0, 0.75, ((0.25 + 0.0625 + 0.5625 + 1.0) / 4.0).sqrt() as f32)]
+    );
+}
+
+#[test]
+fn summarize_reports_the_rms_of_each_block() {
+    // Constant ±0.5: the rms is 0.5; alternating ±1: 1; silence: 0.
+    assert_eq!(summarize(&[0.5; 3]), [(0.5, 0.5, 0.5)]);
+    assert_eq!(summarize(&[1.0, -1.0, 1.0, -1.0]), [(-1.0, 1.0, 1.0)]);
+    assert_eq!(summarize(&[0.0; 5]), [(0.0, 0.0, 0.0)]);
+    // A block straddles SUMMARY_FRAMES: the last triple covers what is left.
+    let mut x = vec![0.0; SUMMARY_FRAMES + 1];
+    x[SUMMARY_FRAMES] = 1.0;
+    assert_eq!(summarize(&x), [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0)]);
 }
 
 #[test]
@@ -304,14 +341,21 @@ fn peaks_read_the_whole_blocks_from_the_summary_and_equal_the_frames() {
         (700.0, 9500.0, 3),
     ] {
         let raw = peaks(&x, &[], fpp, first, width);
-        assert_eq!(peaks(&x, &summary, fpp, first, width), raw, "{fpp} {first}");
+        let via = peaks(&x, &summary, fpp, first, width);
+        // The min/max agree exactly; the rms agrees up to the float rounding of the stored triples (each
+        // block's rms is an f32, squared again when combined).
+        assert_eq!(raw.len(), via.len(), "{fpp} {first}");
+        for (a, b) in raw.iter().zip(via.iter()) {
+            assert_eq!((a.0, a.1), (b.0, b.1), "{fpp} {first}");
+            assert!((a.2 - b.2).abs() <= 1e-6, "{fpp} {first}: {} vs {}", a.2, b.2);
+        }
     }
-    // The summary path: silent frames under a summary saying ±0.5 read ±0.5 where a column covers a whole block, and
-    // their own frames where it covers none.
+    // The summary path: silent frames under a summary saying ±0.5 at rms 0.5 read ±0.5 where a column covers a
+    // whole block, and their own frames where it covers none.
     let silent = vec![0.0; 4 * SUMMARY_FRAMES];
-    let loud = vec![(-0.5, 0.5); 4];
-    assert_eq!(peaks(&silent, &loud, 1024.0, 0.0, 1), [(-0.5, 0.5)]);
-    assert_eq!(peaks(&silent, &loud, 100.0, 0.0, 2), [(0.0, 0.0); 2]);
+    let loud = vec![(-0.5, 0.5, 0.5); 4];
+    assert_eq!(peaks(&silent, &loud, 1024.0, 0.0, 1), [(-0.5, 0.5, 0.5)]);
+    assert_eq!(peaks(&silent, &loud, 100.0, 0.0, 2), [(0.0, 0.0, 0.0); 2]);
     assert!(summarize(&[]).is_empty());
 }
 

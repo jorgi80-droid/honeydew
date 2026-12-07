@@ -577,8 +577,8 @@ pub fn content(strip: Rect, m: &Metrics) -> Rect {
 }
 
 /// The drum editor's spacer `spacer` (the expanded mixer's room in the header column) showing `slot`'s sample `wave`
-/// in `ink`, by the audio clip editor's waveform law (a 1 px column a device pixel from min/max peaks, mono centred at
-/// scale h/2, stereo halves at h/4 and 3h/4 at scale h/4, a column under 1 px a 1 px line, a REV sample mirrored): the
+/// in `ink`, by the audio clip editor's waveform law (a 1 px column a device pixel from (min, max, rms) columns, the
+/// peaks, mono centred at scale h/2, stereo halves at h/4 and 3h/4 at scale h/4, a column under 1 px a 1 px line, a REV sample mirrored): the
 /// whole sample fitted to the spacer's width.
 ///
 /// Honeydew change (#175, 0.5.5): the sample as it plays, stretched by the slot's Stretch, on a time line as long as
@@ -607,10 +607,11 @@ pub fn spacer_wave(
     let fpp = frames as f64 / shown as f64;
     let rows = wave_rows(spacer, wave.summary.len() > 1);
     let mut mesh = Mesh::default();
+    // The spacer draws peaks only: the RMS band lives in the clips' [`crate::ui::clips::wave_mesh`].
     for ((samples, summary), &row) in wave.channels().zip(&rows) {
         let cols = columns(samples, summary, fit, 0.0, fpp, shown);
-        for (i, peak) in cols.into_iter().enumerate() {
-            add_column(&mut mesh, x0 + i as f32 * px, peak, row, px, ink);
+        for (i, (lo, hi, _rms)) in cols.into_iter().enumerate() {
+            add_column(&mut mesh, x0 + i as f32 * px, (lo, hi), row, px, ink);
         }
     }
     painter.add(mesh);

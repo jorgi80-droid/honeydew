@@ -200,17 +200,17 @@ pub fn stretch_of(slot: &SamplerSlot) -> f64 {
     }
 }
 
-/// One channel's (min, max) per device-pixel column: `width` columns from content beat `left`, `beats_per_px`
+/// One channel's (min, max, rms) per device-pixel column: `width` columns from content beat `left`, `beats_per_px`
 /// apart ([`peaks`], reading the channel's `summary` where a column covers whole blocks); a reversed sample's are the
 /// mirrored range's, in reverse.
 pub fn columns(
     samples: &[f32],
-    summary: &[(f32, f32)],
+    summary: &[(f32, f32, f32)],
     wave: Wave,
     left: f64,
     beats_per_px: f64,
     width: usize,
-) -> Vec<(f32, f32)> {
+) -> Vec<(f32, f32, f32)> {
     let fpp = wave.per_beat * beats_per_px;
     let first = left * wave.per_beat;
     if !wave.reversed {
@@ -520,7 +520,7 @@ type Edit = (Vec<Point>, Vec<bool>, Anim);
 #[derive(Default)]
 struct Peaks {
     key: Option<PeakKey>,
-    cols: Vec<Vec<(f32, f32)>>,
+    cols: Vec<Vec<(f32, f32, f32)>>,
     /// Recomputations (tests).
     misses: usize,
 }
@@ -535,7 +535,7 @@ impl Peaks {
         left: f64,
         bpp: f64,
         width: usize,
-    ) -> &[Vec<(f32, f32)>] {
+    ) -> &[Vec<(f32, f32, f32)>] {
         let sample = &source.data;
         let hit = (self.key.as_ref()).is_some_and(|(s, w, l, b, n)| {
             std::ptr::eq(s.as_ptr(), Arc::as_ptr(sample))
@@ -1294,13 +1294,16 @@ impl AudioEditor {
         let cols = self.peaks.get(source, wave, left, bpp, n);
         let rows = wave_rows(f.value, cols.len() == 2);
         let mut mesh = Mesh::default();
+        // The editor draws peaks only, at `fill`: the RMS band lives in the clips' [`crate::ui::clips::wave_mesh`],
+        // where the peaks are at 55 % and the band shows at full strength — here a band in `fill` would not show
+        // against peaks in the same colour.
         for (col, &row) in cols.iter().zip(&rows) {
-            for (i, &peak) in col.iter().enumerate() {
+            for (i, &(lo, hi, _rms)) in col.iter().enumerate() {
                 let beat = left + i as f64 * bpp;
                 if beat < -1e-9 || beat >= end - 1e-9 {
                     continue;
                 }
-                add_column(&mut mesh, x0 + i as f32 * px, peak, row, px, fill);
+                add_column(&mut mesh, x0 + i as f32 * px, (lo, hi), row, px, fill);
             }
         }
         painter.add(mesh);

@@ -2108,6 +2108,29 @@ fn a_hidden_track_is_saved_apart_and_a_song_with_none_hidden_writes_as_before() 
 }
 
 #[test]
+fn take_and_linked_marks_round_trip_through_flm_and_default_ones_write_the_same_bytes() {
+    let mut song = Song::default();
+    song.add_channel(ChannelKind::Synth(SynthKind::MiniSynth));
+    song.channels[1].lanes[0].add_clip(0, 4.0);
+    fn clip(song: &mut Song) -> &mut Clip {
+        &mut song.channels[1].lanes[0].clips[0]
+    }
+    let plain = crate::flm::write(&song).unwrap();
+    assert!(!plain.windows(4).any(|w| w == b"HDLk"));
+    clip(&mut song).file.linked = true;
+    clip(&mut song).file.take = Some(2);
+    let bytes = crate::flm::write(&song).unwrap();
+    assert_eq!(bytes.windows(4).filter(|w| *w == b"HDLk").count(), 1);
+    let read = crate::flm::read(&bytes).unwrap();
+    let back = &read.channels[1].lanes[0].clips[0].file;
+    assert_eq!((back.linked, back.take), (true, Some(2)));
+    // Back to defaults: the bytes as before.
+    clip(&mut song).file.linked = false;
+    clip(&mut song).file.take = None;
+    assert_eq!(crate::flm::write(&song).unwrap(), plain);
+}
+
+#[test]
 fn shaped_automation_segments_round_trip_through_flm_and_default_ones_write_the_same_bytes() {
     use super::points::{self, Point, PointKey, Shape, ShapeKind};
     let mut song = Song::default();

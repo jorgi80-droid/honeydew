@@ -30,13 +30,22 @@
 //!   start to the curve's value where it ends (the slot's Level without an envelope); a fade-out likewise down to 0 at
 //!   the window's end. A fade-out alone also keeps a point on the start at the curve's value (a play from there must not
 //!   keep the 0 the last one ended on). With neither fade and every point at the slot's Level, the envelope goes.
+//!
+//! - **Shapes.** Each fade also has a shape ([`FadeShape`], Suhina's six, stored per clip in `HDFd`,
+//!   [`ClipFileState::fade_shapes`]): the line follows the shape's gain between the fade's two end points instead of
+//!   the straight line between them, sampled every 2 screen points (Suhina's `fade_line`). The shape is visual only:
+//!   playback still follows the VOL envelope's straight line between those two points, which the shape does not bend
+//!   (the envelope keeps no shape per point). A right click on a fade handle chooses the shape ([`super::Clips::fade_menu`]).
+//!   The curve handle is drawn, not dragged: Suhina's bend is a `curve` value per fade with its own vertical drag,
+//!   which Honeydew has neither the storage nor the gesture for, so every curve is unbent (`curve` 0) and the dot
+//!   (Ø7 pt, on the line half-way through a fade at least 21 pt wide) only shows where the bend would sit.
 
 use eframe::egui::{self, Color32, Id, Painter, Pos2, Rect, Shape, Stroke, pos2};
 use honeydew_audio::drums::LEVEL;
 
 use super::{ClipRef, Clips, FRAME_A, TimeAxis, Touch, end_tick, find, find_mut, wrap};
 use crate::song::points::{self, Point, PointKey, raw};
-use crate::song::{Clip, PPQ};
+use crate::song::{Clip, FadeCurve, FadeShape, PPQ};
 use crate::theme::Rgba;
 use crate::ui::views::AppCtx;
 use crate::ui::{UiCtx, primary_down_live};
@@ -56,6 +65,83 @@ const MIN_BOX: [f32; 2] = [2.0, 1.2];
 pub(super) enum Side {
     In,
     Out,
+}
+
+/// Most points a fade's line is drawn with, however wide the fade is on screen (Suhina's `FADE_LINE_POINTS`).
+pub(super) const FADE_LINE_POINTS: usize = 256;
+/// The least fade width, in points, that shows a curve handle (Suhina's `CURVE_HANDLE_MIN_FADE`).
+const CURVE_HANDLE_MIN_FADE: f32 = 21.0;
+/// A curve handle's diameter, in points (Suhina's `CURVE_HANDLE`).
+const CURVE_HANDLE_D: f32 = 7.0;
+
+/// What a fade shape is called in its menu (Suhina's `shape_label`).
+pub(super) fn shape_label(shape: FadeShape) -> &'static str {
+    match shape {
+        FadeShape::Linear => "Linear",
+        FadeShape::EqualPower => "Equal power",
+        FadeShape::Fast => "Fast",
+        FadeShape::Slow => "Slow",
+        FadeShape::SCurve => "S-curve",
+        FadeShape::Cosine => "Cosine",
+    }
+}
+
+/// `clip`'s `side` fade's shape: `Linear` unless its `HDFd` names another.
+pub(super) fn shape(clip: &Clip, side: Side) -> FadeShape {
+    clip.file.fade_shapes[match side {
+        Side::In => 0,
+        Side::Out => 1,
+    }]
+}
+
+/// `clip`'s `side` fade's curve: its shape, unbent (Honeydew stores no bend; see the module docs).
+pub(super) fn curve(clip: &Clip, side: Side) -> FadeCurve {
+    FadeCurve {
+        shape: shape(clip, side),
+        curve: 0.0,
+    }
+}
+
+/// Sets `clip`'s `side` fade's shape. Whether it changed.
+pub(super) fn set_shape(clip: &mut Clip, side: Side, shape: FadeShape) -> bool {
+    let slot = &mut clip.file.fade_shapes[match side {
+        Side::In => 0,
+        Side::Out => 1,
+    }];
+    let changed = *slot != shape;
+    *slot = shape;
+    changed
+}
+
+/// The points of one fade's line over the clip box `b`, `axis` placing its song ticks: from its 0 end to its loud
+/// end's value `v`, following `curve` — sampled every 2 screen points, at most [`FADE_LINE_POINTS`] (Suhina's
+/// `fade_line`, over the clip box's full height, as [`paint`] maps values). The fade runs over content ticks
+/// `a..=c` of the window starting at `s`; `out` falls to silence at `c`, an in rises from it at `a`.
+fn curve_points(
+    clip: &Clip,
+    b: Rect,
+    axis: TimeAxis,
+    s: u32,
+    a: u32,
+    c: u32,
+    v: u16,
+    curve: FadeCurve,
+    out: bool,
+) -> Vec<Pos2> {
+    let x = |tick: u32| axis.x(f64::from(clip.start_tick) + f64::from(tick - s));
+    let (left, right) = (x(a), x(c));
+    let width = (right - left).max(0.0);
+    let steps = ((width / 2.0).ceil() as usize).clamp(1, FADE_LINE_POINTS - 1);
+    let bottom = b.bottom();
+    let span = f32::from(v) / 65535.0 * b.height();
+    (0..=steps)
+        .map(|i| {
+            let along = i as f64 / steps as f64;
+            let t = if out { 1.0 - along } else { along };
+            let tick = a + ((f64::from(c - a) * along).round() as u32);
+            pos2(x(tick), bottom - curve.gain(t) as f32 * span)
+        })
+        .collect()
 }
 
 /// A fade handle's drag.
@@ -176,8 +262,9 @@ fn ends(clip: &Clip, axis: TimeAxis) -> Option<((f32, f32), (u32, u32))> {
 }
 
 /// Paints `clip`'s fades over its clip box `b`, `axis` placing its song ticks (module docs): a 1 pt line in the
-/// clip's waveform ink through every VOL point in the fade's range — the fade's 0 end at the box's bottom, its
-/// other end at its value's height (values are the file's u16, 65535 at the top).
+/// clip's waveform ink — following the fade's shape between its two end points, the fade's 0 end at the box's
+/// bottom and its other end at its value's height (values are the file's u16, 65535 at the top). A fade holding
+/// intermediate VOL points keeps the straight line through them, as before.
 pub(super) fn paint(
     painter: &Painter,
     _cx: &UiCtx,
@@ -197,12 +284,25 @@ pub(super) fn paint(
     let x = |tick: u32| axis.x(f64::from(clip.start_tick) + f64::from(tick - s));
     let y = |value: u16| bottom - f32::from(value) / 65535.0 * b.height();
     let at = |p: &Point| pos2(x(p.tick), y(p.value));
-    for (len, range) in [(fin, s..=s + fin), (fout, e - fout..=e)] {
+    for (side, len, range) in [
+        (Side::In, fin, s..=s + fin),
+        (Side::Out, fout, e - fout..=e),
+    ] {
         if len == 0 {
             continue;
         }
-        let line_pts: Vec<Pos2> = pts.iter().filter(|p| range.contains(&p.tick)).map(at).collect();
-        if line_pts.len() >= 2 {
+        let range_pts: Vec<&Point> = pts.iter().filter(|p| range.contains(&p.tick)).collect();
+        if range_pts.len() == 2 {
+            let (first, last) = (range_pts[0], range_pts[1]);
+            let (a, c, v) = match side {
+                Side::In => (s, s + fin, last.value),
+                Side::Out => (e - fout, e, first.value),
+            };
+            let line_pts =
+                curve_points(clip, b, axis, s, a, c, v, curve(clip, side), side == Side::Out);
+            body.add(Shape::line(line_pts, line));
+        } else if range_pts.len() > 2 {
+            let line_pts: Vec<Pos2> = range_pts.into_iter().map(at).collect();
             body.add(Shape::line(line_pts, line));
         }
     }
@@ -229,6 +329,33 @@ pub(super) fn handles(
     };
     let (r, inset, half) = (m.u(DISC[0]), m.u(DISC[1]), m.u(ZONE[0]) / 2.0);
     let ys = b.top() - m.u(ZONE[1])..=b.top() + m.u(ZONE[2]);
+    // The curve handles (Suhina's `curve_handle`, Ø7 pt): a dot on each fade's line half-way through it, where the
+    // bend would sit — drawn only, with the length handles' look (a `text` disc in a `menuFill` ring); a fade
+    // narrower than 21 pt shows none. They take no touch: bending is not implemented (see the module docs).
+    if let Some((s, e, level)) = window(clip) {
+        let pts = points::points(clip, VOL);
+        let (fin, fout) = lengths_in(&pts, s, e);
+        for (side, width) in [
+            (Side::In, x_in - b.left()),
+            (Side::Out, b.right() - x_out),
+        ] {
+            let (a, cc, v) = match side {
+                Side::In => (s, s + fin, value_at(&pts, s + fin, level)),
+                Side::Out => (e - fout, e, value_at(&pts, e - fout, level)),
+            };
+            if width < CURVE_HANDLE_MIN_FADE || cc <= a {
+                continue;
+            }
+            let x = |tick: u32| axis.x(f64::from(clip.start_tick) + f64::from(tick - s));
+            let gain = curve(clip, side).gain(0.5) as f32;
+            let at = pos2(
+                (x(a) + x(cc)) / 2.0,
+                b.bottom() - gain * f32::from(v) / 65535.0 * b.height(),
+            );
+            painter.circle_filled(at, CURVE_HANDLE_D / 2.0 + 1.0 / m.ppp(), ring.to_color32());
+            painter.circle_filled(at, CURVE_HANDLE_D / 2.0, c.text.to_color32());
+        }
+    }
     [(Side::In, x_in), (Side::Out, x_out)]
         .map(|(side, x)| {
             let at = pos2(x.clamp(b.left() + inset, b.right() - inset), b.top());
@@ -347,5 +474,81 @@ mod tests {
         // A window that runs past its loop pass takes none.
         clip.visible_len_beats = 5.0;
         assert_eq!(dragged(&clip, Side::In, 128.0), None);
+    }
+
+    #[test]
+    fn fade_shapes_gain_their_suhina_values_and_through_round_trips() {
+        for shape in FadeShape::ALL {
+            assert_eq!(shape.gain(0.0), 0.0);
+            assert_eq!(shape.gain(1.0), 1.0);
+            assert!(FadeCurve::through(shape, shape.gain(0.5)).abs() < 1e-12);
+            assert_eq!(FadeCurve { shape, curve: 0.0 }.gain(0.5), shape.gain(0.5));
+        }
+        assert_eq!(FadeShape::Linear.gain(0.5), 0.5);
+        assert!((FadeShape::EqualPower.gain(0.5) - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+        assert_eq!(FadeShape::Fast.gain(0.5), 0.75);
+        assert_eq!(FadeShape::Slow.gain(0.5), 0.25);
+        assert_eq!(FadeShape::SCurve.gain(0.5), 0.5);
+        assert_eq!(FadeShape::Cosine.gain(0.5), 0.5);
+        // A bend starts the curve faster (+1) and slower (−1), within the curve's range.
+        let bent = FadeCurve { shape: FadeShape::Linear, curve: 1.0 }.gain(0.5);
+        assert!((bent - 0.5f64.powf(0.25)).abs() < 1e-12);
+        assert!((FadeCurve::through(FadeShape::Linear, bent) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_fade_shape_is_stored_per_side_and_defaults_to_linear() {
+        let mut lane = Lane::new(LaneKind::Audio);
+        let clip = lane.add_clip(0, 4.0);
+        let mut clip = clip.clone();
+        assert_eq!(
+            [shape(&clip, Side::In), shape(&clip, Side::Out)],
+            [FadeShape::Linear, FadeShape::Linear]
+        );
+        assert!(set_shape(&mut clip, Side::Out, FadeShape::Slow));
+        assert!(!set_shape(&mut clip, Side::Out, FadeShape::Slow));
+        assert_eq!(shape(&clip, Side::Out), FadeShape::Slow);
+        assert_eq!(shape(&clip, Side::In), FadeShape::Linear);
+        assert_eq!(
+            clip.file.fade_shapes,
+            [FadeShape::Linear, FadeShape::Slow]
+        );
+    }
+
+    #[test]
+    fn a_slow_fade_out_line_sags_below_the_straight_one() {
+        // A clip 3 beats long in a 4-beat loop, faded out over its last half beat (ticks 320..384).
+        let mut lane = Lane::new(LaneKind::Audio);
+        let clip = lane.add_clip(0, 4.0);
+        clip.visible_len_beats = 3.0;
+        clip.file.sample = Some(Box::new(SamplerSlot::default()));
+        let mut clip = clip.clone();
+        let l = raw(SamplerSlot::default().params[0]);
+        let pts = dragged(&mut clip, Side::Out, -64.4).expect("a clip that takes fades");
+        points::set_points(&mut clip, VOL, pts);
+        // The fade-out runs over x 80..96 (32 pt a beat) of a 96 × 53 pt box.
+        let b = Rect::from_min_max(pos2(0.0, 0.0), pos2(96.0, 53.0));
+        let axis = TimeAxis { origin: 0.0, beat_w: 32.0 };
+        let line = |clip: &Clip| {
+            curve_points(clip, b, axis, 0, 320, 384, l, curve(clip, Side::Out), true)
+        };
+        let straight = line(&clip);
+        let (first, mid, last) = (
+            straight.first().copied().expect("a first point"),
+            straight[straight.len() / 2],
+            straight.last().copied().expect("a last point"),
+        );
+        // The straight line falls evenly: its middle is half-way down, ending at the bottom.
+        assert_eq!(first.x, 80.0);
+        assert_eq!(last, pos2(96.0, 53.0));
+        assert!((mid.y - (first.y + last.y) / 2.0).abs() < 1e-6);
+        assert!(first.y < mid.y && mid.y < last.y);
+        // The same fade as Slow stays low longer: its middle sits below the straight one's.
+        set_shape(&mut clip, Side::Out, FadeShape::Slow);
+        let slow = line(&clip);
+        assert_eq!(slow.len(), straight.len());
+        assert!(slow[slow.len() / 2].y > mid.y);
+        assert_eq!(slow.first(), straight.first());
+        assert_eq!(slow.last(), straight.last());
     }
 }

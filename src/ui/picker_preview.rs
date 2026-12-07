@@ -26,8 +26,8 @@
 //! (or the play key) stops or plays from the start, a touch on the waveform stops and its release plays from there. The
 //! waveform sits 0.125 U below the strip's top, the labels fill the rest; the progress is the position as m:ss (0:00
 //! while stopped). The waveform is the playlist's audio clips' of the whole file
-//! ([`crate::ui::clips::wave_mesh`]: each channel's min/max a device pixel a column, stereo in halves, at full scale;
-//! #124, where #108 drew one smoothed band of held peaks). While it plays, the editors' playhead line marks the
+//! ([`crate::ui::clips::wave_mesh`]: each channel's (min, max, rms) a device pixel a column, stereo in halves, at full scale,
+//! the peaks at 55 % with the RMS band at full strength; #124, where #108 drew one smoothed band of held peaks). While it plays, the editors' playhead line marks the
 //! position on it (#123).
 //!
 //! A big file plays as it decodes (a Honeydew addition, #131, #153): the strip starts on its first part and goes on in

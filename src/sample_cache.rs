@@ -55,11 +55,11 @@ pub enum SampleKey {
 pub type DwProgram = Arc<[(Zone, SampleKey)]>;
 
 /// A sample and its waveform summary, each channel's [`summarize`] (left, then right): what the views that draw it read
-/// ([`SampleCache::waveform`]), so that a column over many frames reads their pairs instead.
+/// ([`SampleCache::waveform`]), so that a column over many frames reads their (min, max, rms) triples instead.
 #[derive(Clone, Debug)]
 pub struct Waveform {
     pub data: Arc<SampleData>,
-    pub summary: Arc<[Vec<(f32, f32)>]>,
+    pub summary: Arc<[Vec<(f32, f32, f32)>]>,
 }
 
 impl Waveform {
@@ -73,7 +73,7 @@ impl Waveform {
     }
 
     /// Each channel's frames and summary, left then right.
-    pub fn channels(&self) -> impl Iterator<Item = (&[f32], &[(f32, f32)])> {
+    pub fn channels(&self) -> impl Iterator<Item = (&[f32], &[(f32, f32, f32)])> {
         (std::iter::once(&*self.data.left).chain(self.data.right.as_deref()))
             .zip(self.summary.iter().map(Vec::as_slice))
     }
@@ -1736,7 +1736,7 @@ pub(crate) mod tests {
         let mut cache = SampleCache::default();
         let slot = &kit(&song)[0];
         let w = cache.waveform(slot, &read).expect("the kick decodes");
-        // Mono, 600 frames: three pairs of 256 frames, the last over 88.
+        // Mono, 600 frames: three triples of 256 frames, the last over 88.
         assert_eq!(w.summary.len(), 1);
         assert_eq!(w.summary[0].len(), 3);
         assert_eq!(w.summary[0], summarize(&w.data.left));
