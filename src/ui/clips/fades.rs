@@ -5,8 +5,9 @@
 //! point, a fade-out a point at 0 on its last and the point before. Only a clip whose window plays inside one loop pass
 //! takes fades (as the third handle's clips, [`super::scalable`]): a looping one would repeat them with the loop.
 //!
-//! - **Look** ([`paint`]): over each fade of every clip, above its line from the clip box's bottom corner to its top
-//!   where the fade ends, a `background` α 0.35 shade, and the line t wide in `text`.
+//! - **Look** ([`paint`]): over each fade of every clip, a 1 pt line in the clip's waveform ink through every VOL
+//!   point in the fade's range, from the clip box's bottom corner (the fade's 0 end) to its value's height where
+//!   the fade ends.
 //! - **Handles** ([`handles`]): only on the selected clip while its start and end handles show (not on a group, a
 //!   quiet selection or a box under 2 × 1.2 U), drawn over the selection: at each top corner a `text` disc 0.3 U in
 //!   radius with a device pixel of `menuFill` α 0.3 round it, centred on the box's top edge at the fade's end, held
@@ -30,7 +31,7 @@
 //!   the window's end. A fade-out alone also keeps a point on the start at the curve's value (a play from there must not
 //!   keep the 0 the last one ended on). With neither fade and every point at the slot's Level, the envelope goes.
 
-use eframe::egui::{self, Id, Painter, Pos2, Rect, Shape, Stroke, pos2};
+use eframe::egui::{self, Color32, Id, Painter, Pos2, Rect, Shape, Stroke, pos2};
 use honeydew_audio::drums::LEVEL;
 
 use super::{ClipRef, Clips, FRAME_A, TimeAxis, Touch, end_tick, find, find_mut, wrap};
@@ -49,8 +50,6 @@ const DISC: [f32; 2] = [0.3, 0.3];
 const ZONE: [f32; 3] = [1.5, 0.75, 0.6];
 /// The handles show on a clip box at least this wide and tall, in U.
 const MIN_BOX: [f32; 2] = [2.0, 1.2];
-/// A fade's shade: `background` at this alpha.
-const SHADE_A: f32 = 0.35;
 
 /// Which fade, by its handle: the top-left corner's or the top-right's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,32 +175,36 @@ fn ends(clip: &Clip, axis: TimeAxis) -> Option<((f32, f32), (u32, u32))> {
     Some(((x_in, x_out), (fin, fout)))
 }
 
-/// Paints `clip`'s fades over its clip box `b`, `axis` placing its song ticks (module docs).
-pub(super) fn paint(painter: &Painter, cx: &UiCtx, clip: &Clip, b: Rect, axis: TimeAxis) {
-    let Some(((x_in, x_out), (fin, fout))) = ends(clip, axis) else {
+/// Paints `clip`'s fades over its clip box `b`, `axis` placing its song ticks (module docs): a 1 pt line in the
+/// clip's waveform ink through every VOL point in the fade's range — the fade's 0 end at the box's bottom, its
+/// other end at its value's height (values are the file's u16, 65535 at the top).
+pub(super) fn paint(
+    painter: &Painter,
+    _cx: &UiCtx,
+    clip: &Clip,
+    b: Rect,
+    axis: TimeAxis,
+    ink: Color32,
+) {
+    let Some((s, e, _)) = window(clip) else {
         return;
     };
-    let (m, c) = (cx.m, &cx.theme.colors);
+    let pts = points::points(clip, VOL);
+    let (fin, fout) = lengths_in(&pts, s, e);
     let body = painter.with_clip_rect(painter.clip_rect().intersect(b));
-    let shade = Rgba {
-        a: SHADE_A,
-        ..c.background
-    };
-    let line = Stroke::new(m.t(), c.text.to_color32());
-    let (top, bottom) = (b.top(), b.bottom());
-    for (len, edge, x) in [(fin, b.left(), x_in), (fout, b.right(), x_out)] {
+    let line = Stroke::new(1.0, ink);
+    let bottom = b.bottom();
+    let x = |tick: u32| axis.x(f64::from(clip.start_tick) + f64::from(tick - s));
+    let y = |value: u16| bottom - f32::from(value) / 65535.0 * b.height();
+    let at = |p: &Point| pos2(x(p.tick), y(p.value));
+    for (len, range) in [(fin, s..=s + fin), (fout, e - fout..=e)] {
         if len == 0 {
             continue;
         }
-        let (corner, end) = (pos2(edge, bottom), pos2(x, top));
-        // Clockwise on screen either way.
-        let tri = if edge < x {
-            vec![corner, pos2(edge, top), end]
-        } else {
-            vec![corner, end, pos2(edge, top)]
-        };
-        body.add(Shape::convex_polygon(tri, shade.to_color32(), Stroke::NONE));
-        body.line_segment([corner, end], line);
+        let line_pts: Vec<Pos2> = pts.iter().filter(|p| range.contains(&p.tick)).map(at).collect();
+        if line_pts.len() >= 2 {
+            body.add(Shape::line(line_pts, line));
+        }
     }
 }
 

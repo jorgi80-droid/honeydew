@@ -21,7 +21,6 @@ use crate::ui::automation::value::time_items;
 use crate::ui::buttons::{filled_circle_button, floating_button, gradient};
 use crate::ui::clips::{Clips, LiveTake, TimeAxis, grid_ticks, song_end_beats};
 use crate::ui::ctrl_menu::Touch;
-use crate::ui::drum_grid::edit::{MARK_GAP, grid_lines};
 use crate::ui::focus;
 use crate::ui::keyboard_settings::{
     KeyboardMode, PANEL_H, keys_rect, knob_rects, panel_target, panel_tick, piano_rect, strip_rect,
@@ -2418,52 +2417,87 @@ fn open_panel_button(
     response
 }
 
+/// The arrangement background's grid lines are never closer than this, in points.
+const MIN_GRID_SPACING: f32 = 8.0;
+/// A beat's lines are drawn only when a beat is at least this wide, in points: the beat subdivision
+/// needs room of its own, so below it the grid jumps to the next coarser step.
+const MIN_BEAT_WIDTH: f32 = 10.0;
+
+/// The arrangement background's grid lines between ticks `t0` and `t1` as (tick, on a bar): the
+/// [`timeline::next`] step law grown from one step until the lines are at least [`MIN_GRID_SPACING`]
+/// apart, so a step splits down to a tick zoomed in and bars group zoomed out. A step always divides
+/// the bar (or is a whole number of bars), so the bar lines stay on bar lines whatever the meter; a
+/// step of exactly one beat is only drawn when a beat is at least [`MIN_BEAT_WIDTH`] wide. The drum
+/// editor's [`grid_lines`](crate::ui::drum_grid::edit::grid_lines) is untouched.
+fn arrangement_grid_lines(t0: f64, t1: f64, beat_w: f32, sig: TimeSig) -> Vec<(f64, bool)> {
+    // NaN too.
+    if beat_w.is_nan() || beat_w <= 0.0 {
+        return Vec::new();
+    }
+    let (d, b) = (i64::from(sig.steps_per_beat()), i64::from(sig.bar_beats()));
+    let mut step = 1.0 / d as f64;
+    // A bound past any zoom stops the walk (and NaN never starts it).
+    while step * f64::from(beat_w) < f64::from(MIN_GRID_SPACING) && step < 1e9 {
+        step = timeline::next(step, d, b);
+    }
+    if step == 1.0 && beat_w < MIN_BEAT_WIDTH {
+        step = timeline::next(step, d, b);
+    }
+    let step_ticks = step * f64::from(PPQ);
+    let step_n = (step * d as f64).round() as i64;
+    let bar_n = b * d;
+    let first = ((t0 / step_ticks).ceil() as i64).max(0);
+    let last = (t1 / step_ticks).floor() as i64;
+    (first..=last)
+        .map(|k| (k as f64 * step_ticks, (k * step_n) % bar_n == 0))
+        .collect()
+}
+
 /// Paints `rect` in `background`, then the lanes of `tracks`, each from its top edge, in order (rows above or below the
 /// rect are clipped by the painter, so a scrolled caller passes just the visible rows), with the beat grid of `axis`
-/// over `grid`. The header column right of it is [`mini_mixer::show`]'s. Each row is filled from the grid's left
-/// edge (or beat 0's x when scrolled before it) to its right edge, a device pixel short of the next row, in
-/// `moduleFill` for the `current` track and `controlFill` for the others; the beat lines over them are `background`,
-/// 4 px at bars, 2 px at beats and 1 px finer, centred, at least 0.6 U apart (the drum free grid's
-/// [`marks`](crate::ui::drum_grid::edit::marks)), or at the grid `size` ([`grid_lines`], #53).
+/// over the whole `grid` — the lanes and the empty space below the last track alike. The header column right of it is
+/// [`mini_mixer::show`]'s. Each row is filled from the grid's left edge (or beat 0's x when scrolled before it) to its
+/// right edge in `moduleFill` for the `current` track and `controlFill` for the others, with a 1.0 pt `grid_major`
+/// line under it in place of the old 1-px gap. The grid lines are 1.0 pt, at least [`MIN_GRID_SPACING`] apart
+/// ([`arrangement_grid_lines`]), bar lines in `grid_major`, the rest in `grid_minor`.
 fn paint_track_rows(
     painter: &Painter,
     rect: Rect,
     grid: Rect,
     tracks: &[(TrackRow, f32)],
     axis: TimeAxis,
-    (sig, row_h, current, size): (TimeSig, f32, Option<(usize, usize)>, GridSize),
+    (sig, row_h, current, _size): (TimeSig, f32, Option<(usize, usize)>, GridSize),
     cx: &UiCtx,
 ) {
-    let UiCtx { theme, m } = *cx;
+    let UiCtx { theme, .. } = *cx;
     let c = &theme.colors;
     let bg = c.background.to_color32();
     painter.rect_filled(rect, 0.0, bg);
-    let px = 1.0 / m.ppp();
     let (t0, t1) = (axis.tick(grid.left()), axis.tick(grid.right()));
-    let lines: Vec<(f32, f32)> = grid_lines(t0, t1, axis.beat_w, m.u(1.0), sig, MARK_GAP, size)
-        .into_iter()
-        .map(|(tick, w)| (m.round_px(axis.x(tick)) - (w / 2.0).floor() * px, w * px))
-        .collect();
+    let from = grid.left().max(axis.x(0.0));
     let grid_painter = painter.with_clip_rect(painter.clip_rect().intersect(grid));
     for &(ref track, top) in tracks {
-        // A 1-px `background` gap under each row.
-        let lane = Rect::from_x_y_ranges(grid.x_range(), top..=top + row_h * track.rows() - px);
+        let lane = Rect::from_x_y_ranges(grid.x_range(), top..=top + row_h * track.rows());
         let fill = match current == Some((track.channel, track.lane)) {
             true => c.module_fill,
             false => c.control_fill,
         };
-        let from = lane.left().max(axis.x(0.0));
         painter.rect_filled(lane.with_min_x(from), 0.0, fill.to_color32());
-        // Suhina's grid: the bar lines in `grid_major`, the beat and finer lines in `grid_minor`.
-        for &(x, w) in &lines {
-            let line = Rect::from_x_y_ranges(x..=x + w, lane.y_range());
-            let ink = if w >= 4.0 * px {
-                c.grid_major
-            } else {
-                c.grid_minor
-            };
-            grid_painter.rect_filled(line, 0.0, ink.to_color32());
-        }
+    }
+    // Suhina's grid: 1.0 pt lines on the half-point grid, bar lines in `grid_major`, the rest in
+    // `grid_minor`, over the lanes and the empty space below the last track alike.
+    for (tick, bar) in arrangement_grid_lines(t0, t1, axis.beat_w, sig) {
+        let x = axis.x(tick).round() + 0.5;
+        let line = Rect::from_x_y_ranges(x..=x + 1.0, grid.y_range());
+        let ink = if bar { c.grid_major } else { c.grid_minor };
+        grid_painter.rect_filled(line, 0.0, ink.to_color32());
+    }
+    // A 1.0 pt `grid_major` line under each row, replacing the 1-px background gap; drawn last so it
+    // stays continuous where the grid crosses it.
+    for &(ref track, top) in tracks {
+        let bottom = top + row_h * track.rows();
+        let sep = Rect::from_x_y_ranges(from..=grid.right(), bottom + 0.5..=bottom + 1.5);
+        grid_painter.rect_filled(sep, 0.0, c.grid_major.to_color32());
     }
 }
 
@@ -3605,7 +3639,7 @@ mod tests {
 
     // ---- the rows and clips as the playlist draws them ----
 
-    /// Row `i`'s fill right of the headers (x [`GRID_X`]): y [`TOP`] + 64 i, 63 tall (a pixel of gap under it).
+    /// Row `i`'s fill right of the headers (x [`GRID_X`]): y [`TOP`] + 64 i, 64 tall.
     fn row_fills(f: &Frame, rows: usize) -> Vec<Color32> {
         (0..rows)
             .filter_map(|i| {
@@ -3614,7 +3648,7 @@ mod tests {
                     egui::Shape::Rect(r)
                         if r.rect.left() == GRID_X
                             && (r.rect.top() - top).abs() < 1e-3
-                            && (r.rect.height() - 63.0).abs() < 1e-3 =>
+                            && (r.rect.height() - 64.0).abs() < 1e-3 =>
                     {
                         Some(r.fill)
                     }
@@ -3646,87 +3680,77 @@ mod tests {
     }
 
     #[test]
-    fn the_rows_beat_lines_are_the_grid_tokens_4_2_1_px_centred_on_marks_at_least_0_6_u_apart() {
-        // 38.4 points a beat at U 32: half beats are 19.2 apart, 0.6 U, and quarters would be closer. Bars 4 px in
-        // `grid_major`, beats 2 px and half beats 1 px in `grid_minor`, each ⌊w/2⌋ px left of its mark rounded to
-        // the pixel grid. Drums' row (y TOP + 64, 63 tall).
-        let mut rig = Rig::new(song_with_a_clip());
-        let f = rig.frame(vec![]);
+    fn the_rows_beat_lines_are_1_pt_on_the_half_point_grid_at_least_8_pt_apart() {
+        // 38.4 points a beat at U 32: a step is 9.6 apart, so the grid is every step; bars in `grid_major`,
+        // the rest in `grid_minor`, each 1.0 pt wide starting half a point right of its mark. The lines span
+        // the whole grid (the lanes and the empty space below the last track), and a 1.0 pt `grid_major` line
+        // sits under each row. At ppp 1 and ppp 2 alike: point widths do not depend on the device pixels.
         let c = theme_by_id(0).colors;
         let (major, minor) = (c.grid_major.to_color32(), c.grid_minor.to_color32());
-        let mut lines: Vec<(f32, f32, Color32)> = (f.shapes.iter())
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Rect(r)
-                    if (r.rect.top() - TOP - 64.0).abs() < 1e-3
-                        && (r.rect.height() - 63.0).abs() < 1e-3
-                        && (r.fill == major || r.fill == minor) =>
-                {
-                    Some((r.rect.left(), r.rect.width(), r.fill))
-                }
-                _ => None,
-            })
-            .collect();
-        lines.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let want = [
-            (48.0, 4.0, major),
-            (69.0, 1.0, minor),
-            (87.0, 2.0, minor),
-            (108.0, 1.0, minor),
-            (126.0, 2.0, minor),
-            (146.0, 1.0, minor),
-            (164.0, 2.0, minor),
-            (184.0, 1.0, minor),
-            (202.0, 4.0, major),
-        ];
-        assert_eq!(lines[..9], want);
-        // At ppp 2 the same marks in half-point pixels: w px wide, ⌊w/2⌋ px left of the mark on the half-point grid.
-        let m = Metrics::from_pixels_per_point(2.0, DEFAULT_UI_SCALE);
-        let theme = theme_by_id(0);
-        let cx = UiCtx {
-            theme: &theme,
-            m: &m,
-        };
-        let song = song_with_a_clip();
-        let tracks: Vec<(TrackRow, f32)> = (track_rows(&song, false).into_iter())
-            .zip([48.0, 112.0, 176.0])
-            .collect();
-        let axis = TimeAxis {
-            origin: 48.0,
-            beat_w: BEAT_PT,
-        };
-        let rect = Rect::from_min_max(pos2(0.0, 48.0), pos2(1170.0, 380.0));
-        let rows = (TimeSig::default(), 64.0, None, GridSize::Auto);
-        let out = egui::Context::default().run(egui::RawInput::default(), |ctx| {
-            let panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
-            panel.show(ctx, |ui| {
-                paint_track_rows(ui.painter(), rect, rect.with_min_x(48.0), &tracks, axis, rows, &cx);
+        for ppp in [1.0, 2.0] {
+            let m = Metrics::from_pixels_per_point(ppp, DEFAULT_UI_SCALE);
+            let theme = theme_by_id(0);
+            let cx = UiCtx {
+                theme: &theme,
+                m: &m,
+            };
+            let song = song_with_a_clip();
+            let tracks: Vec<(TrackRow, f32)> = (track_rows(&song, false).into_iter())
+                .zip([48.0, 112.0, 176.0])
+                .collect();
+            let axis = TimeAxis {
+                origin: 48.0,
+                beat_w: BEAT_PT,
+            };
+            let rect = Rect::from_min_max(pos2(0.0, 48.0), pos2(1170.0, 380.0));
+            let rows = (TimeSig::default(), 64.0, None, GridSize::Auto);
+            let out = egui::Context::default().run(egui::RawInput::default(), |ctx| {
+                let panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
+                panel.show(ctx, |ui| {
+                    paint_track_rows(ui.painter(), rect, rect.with_min_x(48.0), &tracks, axis, rows, &cx);
+                });
             });
-        });
-        let mut lines: Vec<(f32, f32, Color32)> = (out.shapes.iter())
-            .filter_map(|s| match &s.shape {
+            let mut lines: Vec<(f32, f32, Color32)> = (out.shapes.iter())
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.top() == 48.0
+                            && r.rect.height() == 332.0
+                            && (r.fill == major || r.fill == minor) =>
+                    {
+                        Some((r.rect.left(), r.rect.width(), r.fill))
+                    }
+                    _ => None,
+                })
+                .collect();
+            lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let want = [
+                (48.5, 1.0, major),
+                (58.5, 1.0, minor),
+                (67.5, 1.0, minor),
+                (77.5, 1.0, minor),
+                (86.5, 1.0, minor),
+                (96.5, 1.0, minor),
+                (106.5, 1.0, minor),
+                (115.5, 1.0, minor),
+                (125.5, 1.0, minor),
+            ];
+            assert_eq!(lines[..9], want, "ppp {ppp}");
+            assert_eq!(lines[16], (202.5, 1.0, major), "ppp {ppp}");
+            // The separator under the first row (y 112, 1 pt tall, `grid_major`), spanning the grid.
+            let sep = (out.shapes.iter()).find_map(|s| match &s.shape {
                 egui::Shape::Rect(r)
-                    if r.rect.top() == 112.0
-                        && r.rect.height() == 63.5
-                        && (r.fill == major || r.fill == minor) =>
+                    if r.rect.top() == 112.5 && r.rect.height() == 1.0 && r.fill == major =>
                 {
-                    Some((r.rect.left(), r.rect.width(), r.fill))
+                    Some(r.rect)
                 }
                 _ => None,
-            })
-            .collect();
-        lines.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let want = [
-            (47.0, 2.0, major),
-            (67.0, 0.5, minor),
-            (86.0, 1.0, minor),
-            (105.5, 0.5, minor),
-            (124.5, 1.0, minor),
-            (144.0, 0.5, minor),
-            (162.5, 1.0, minor),
-            (182.5, 0.5, minor),
-            (200.5, 2.0, major),
-        ];
-        assert_eq!(lines[..9], want);
+            });
+            assert_eq!(
+                sep,
+                Some(Rect::from_min_max(pos2(48.0, 112.5), pos2(1170.0, 113.5))),
+                "ppp {ppp}"
+            );
+        }
     }
 
     /// The light outlines (a stroke t + 1 px = 3 px wide on its middle) the frame drew.

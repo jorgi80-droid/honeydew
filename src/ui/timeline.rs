@@ -1,87 +1,73 @@
 //! The editors' time ruler: the playlist's, the piano roll's, the automation and audio editors' and both drum modes'.
-//! Every ruler is 1.65 U tall ([`RULER_H`]) and follows one law, h its height, q = ceil(0.0375·U) px its hairline
-//! ([`q`]):
-//! 1. a `background` fill;
-//! 2. a `menuFill` baseline, ceil(1.5·q) px tall, q above the bottom, across the full width ([`baseline_top`]);
-//! 3. the range, if any ([`RangeSelect`]);
-//! 4. `menuFill` ticks q wide standing on the baseline, spaced by the mark law ([`next`], [`spacings`], [`marks`]):
-//!    0.85 of the height above the baseline for the labelled (top-level) marks, 0.35 for mid marks, 0.25 for fine ones;
-//! 5. on each top-level mark the 1-based bar number in 12 pt `text` at α 0.8, left-aligned 0.15 U right of the bar line,
-//!    its top 0.15·(h − 2q) below the ruler top; none for a bar line left of the marks' left edge (the playlist's
-//!    header column is not part of it). A beat's mark reads `bar.beat`, a step's `bar.beat.step` ([`label`]);
+//! Every ruler is 0.75 U tall ([`RULER_H`]) and follows one law:
+//! 1. a `moduleFill` fill;
+//! 2. a 1 pt `border` separator, centred 0.5 pt below its bottom edge;
+//! 3. the range, if any ([`RangeSelect`]): an `accent` fill at α 0.18 over the ruler, and a 6 pt `accent` band in a
+//!    14 pt row below it ([`LOOP_ROW`]);
+//! 4. `border` ticks 1 pt wide spanning the full height, only at labelled bars;
+//! 5. on each labelled bar the 1-based bar number in 12 pt `text` at α 0.8, left-aligned 3 pt right of the bar line,
+//!    vertically centred; only every n-th bar is labelled, n the first of 1, 2, 4, 8, 16, 32, 64 with n bar widths
+//!    at least 40 pt; none for a bar line left of the marks' left edge (the playlist's header column is not part of
+//!    it) ([`label`]);
 //! 6. the scroll thumb while the view shows less than the content ([`scroll_thumb`]): display only.
 //!
-//! The law labels every bar at the editors' opening zooms (the playlist's 1.2 U a beat, the piano roll's 2 U, the
-//! automation and audio editors' 4 U) and every other bar at 0.8 U. In Next, B/n and d/n are whole-number divisions.
-//! Past that at both ends (issue #41): zoomed in, the fine marks split a step in halves down to a
-//! tick and the labels go down to every beat, then every step, as they get room. Every editor's grid lines are these
-//! fine marks (`drum_grid::edit::marks`); Auto snaps to them below a step (`piano_roll::notes::auto_grid`). Issue
-//! #53: a fixed grid size (`piano_roll::notes::GridSize`, picked in the snap menus) sets the editors'
-//! grid lines and Auto's snap instead (`drum_grid::edit::grid_lines`); the rulers keep these marks.
+//! The marks still follow the mark law ([`next`], [`spacings`], [`marks`]): in Next, B/n and d/n are whole-number
+//! divisions. Past that at both ends (issue #41): zoomed in, the fine marks split a step in halves down to a
+//! tick. Every editor's grid lines are these fine marks (`drum_grid::edit::marks`); Auto snaps to them below a step
+//! (`piano_roll::notes::auto_grid`). Issue #53: a fixed grid size (`piano_roll::notes::GridSize`, picked in the snap
+//! menus) sets the editors' grid lines and Auto's snap instead (`drum_grid::edit::grid_lines`); the rulers keep
+//! these marks.
 //!
 //! It scrolls and zooms: the caller passes tick 0's x and the beat width. Every editor's playhead is the shared grid
-//! line ([`playhead_line`]) and, on the ruler, the play box ([`PlayheadKnob`]) right of it. A tap on the ruler sets
-//! the playhead, and a range picked on it is the song's play loop, whose `+` button opens the region menu
-//! ([`RangeSelect`]).
+//! line ([`playhead_line`]), a 1 pt `accent` line with no shadow; on the ruler a start-marker triangle hangs below
+//! it ([`play_start_marker`]). A tap on the ruler sets the playhead, and a range picked on it is the song's play
+//! loop ([`RangeSelect`]); its region menu opens on a right-click on the loop row.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Id, Painter, Pos2, Rangef, Rect, Sense, Shape, pos2, vec2,
+    self, Align2, Color32, Id, Painter, Pos2, Rangef, Rect, Sense, Shape, Stroke, StrokeKind,
+    pos2, vec2,
 };
 
-use crate::icons::{IconId, draw_icon};
 use crate::metrics::{FontSize, Metrics};
 use crate::song::{PPQ, TimeSig};
-use crate::theme::RECORD_COLOR;
-use crate::ui::buttons::filled_circle_button;
 use crate::ui::clips::TimeAxis;
 use crate::ui::piano_roll::notes::snap_round;
 use crate::ui::region::{self, RegionOp, TimeRange};
-use crate::ui::{UiCtx, anim, gesture, pinch_press, popup, primary_down_live, widgets};
+use crate::ui::{UiCtx, anim, gesture, pinch_press, popup, primary_down_live};
 
 // Sizes in U.
 /// Every ruler's height: the playlist's and every clip editor's.
-pub const RULER_H: f32 = 1.65;
+pub const RULER_H: f32 = 0.75;
+/// The loop row below the ruler, in points, and the accent band centred in it, in points.
+pub const LOOP_ROW: f32 = 14.0;
+const LOOP_BAR: f32 = 6.0;
 /// The marks are never closer than this, in U.
 const MARK_U: f32 = 0.6;
-/// Tick heights, in shares of the ruler top to the baseline: labelled, mid and fine marks.
-const TOP_TICK: f32 = 0.85;
-const MID_TICK: f32 = 0.35;
-const FINE_TICK: f32 = 0.25;
-/// A bar label's left inset from its bar line, in U, and its top, in shares of h − 2q below the ruler top.
-const LABEL_X: f32 = 0.15;
-const LABEL_Y: f32 = 0.15;
+/// A bar label's left inset from its bar line, in points.
+const LABEL_X_PT: f32 = 3.0;
 const LABEL_ALPHA: f32 = 0.8;
+/// Bar labels are at least this far apart, in points.
+const LABEL_MIN_GAP_PT: f32 = 40.0;
 /// The ruler hairline q, in U (rounded up to whole device px).
 const Q_U: f32 = 0.0375;
 /// The scroll thumb: its track stops this short of the ruler's right end; `text` at this alpha.
 const THUMB_END: f32 = 0.15;
 const THUMB_ALPHA: f32 = 0.3;
-/// The play box: its width, its inset from the ruler's top and bottom, its right corners' radius, the icon's scale and
-/// alpha, how far its line reaches below the ruler (in ruler heights), and its touch area around the playhead x.
+/// The playhead's touch area around the playhead x, in U: the play box itself is gone (F3), its touch stays, and
+/// [`BOX_W`] is kept for the tests' playhead-x helper.
 pub(crate) const BOX_W: f32 = 1.72;
-const BOX_INSET: f32 = 0.08;
-const BOX_R: f32 = 0.15;
-const BOX_ICON: f32 = 0.82;
-const BOX_ICON_ALPHA: f32 = 0.85;
-const BOX_LINE_BELOW: f32 = 0.175;
 const BOX_TOUCH_LEFT: f32 = 0.56;
 const BOX_TOUCH_RIGHT: f32 = 2.29;
 const BOX_TOUCH_Y: f32 = 0.29;
-/// The armed box's fill: this share of `recordColor` over `menuFill`.
-const BOX_ARMED_MIX: f32 = 0.22;
 /// The play box's fade keeps this much of the way each 1/60 s (k = 13.33 a second), snapping within this.
 const FADE_KEEP: f32 = 0.8;
 const FADE_SNAP: f32 = 0.001;
-/// The line's shadow: `background` at this alpha.
-const SHADOW_ALPHA: f32 = 0.3;
-/// The range's edge handles, centred on each edge.
-const HANDLE_W: f32 = 1.0;
-/// The `+` button under the released edge.
-const PLUS_D: f32 = 1.25;
+/// The range's edge handles: an edge is grabbable within this many points of it, with no visual.
+const HANDLE_PT: f32 = 10.0;
 /// How long a dropped play box stays put waiting for the output to report the seek, in seconds.
 const DROP_HOLD_S: f64 = 0.25;
 
-/// Every ruler's height in points: [`RULER_H`] U cut to whole device pixels (140 px at U = 85).
+/// Every ruler's height in points: [`RULER_H`] U cut to whole device pixels (63 px at U = 85).
 pub fn ruler_h(m: &Metrics) -> f32 {
     (RULER_H * m.u_px()).trunc() / m.ppp()
 }
@@ -89,13 +75,6 @@ pub fn ruler_h(m: &Metrics) -> f32 {
 /// The ruler hairline q = ceil(0.0375·U) px, in points.
 pub fn q(m: &Metrics) -> f32 {
     (Q_U * m.u_px()).ceil() / m.ppp()
-}
-
-/// The ruler `rect`'s baseline top: the line is ceil(1.5·q) px tall, thicker than the hairline q, its bottom q above
-/// the ruler's bottom.
-fn baseline_top(rect: Rect, m: &Metrics) -> f32 {
-    let q_px = (Q_U * m.u_px()).ceil();
-    rect.bottom() - (q_px + (1.5 * q_px).ceil()) / m.ppp()
 }
 
 /// A vertical line `px` device pixels wide, starting on the pixel column that contains `x`.
@@ -201,9 +180,9 @@ pub fn marks(from: i64, to: i64, s: [f64; 3], n: u32) -> impl Iterator<Item = (i
     })
 }
 
-/// Paints the ruler over `rect` (module docs): its fill and baseline, then its ticks and labels clipped to `marks` (all
-/// of `rect`, or the part right of a header column). Tick 0 is at `x0` (left of `marks` once scrolled), a beat is
-/// `beat_w` wide and `sig` is the song's `TDIV`.
+/// Paints the ruler over `rect` (module docs): its `moduleFill` fill and the 1 pt `border` separator below it, then
+/// its ticks and labels clipped to `marks` (all of `rect`, or the part right of a header column). Tick 0 is at `x0`
+/// (left of `marks` once scrolled), a beat is `beat_w` wide and `sig` is the song's `TDIV`.
 pub fn ruler(
     painter: &Painter,
     rect: Rect,
@@ -213,10 +192,11 @@ pub fn ruler(
     sig: TimeSig,
     cx: &UiCtx,
 ) {
-    let (c, q) = (&cx.theme.colors, q(cx.m));
-    painter.rect_filled(rect, 0.0, c.background.to_color32());
-    let base = Rect::from_x_y_ranges(rect.x_range(), baseline_top(rect, cx.m)..=rect.bottom() - q);
-    painter.rect_filled(base, 0.0, c.menu_fill.to_color32());
+    let c = &cx.theme.colors;
+    painter.rect_filled(rect, 0.0, c.module_fill.to_color32());
+    // The 1 pt `border` separator, centred 0.5 pt below the ruler's bottom edge.
+    let sep = Rect::from_x_y_ranges(rect.x_range(), rect.bottom()..=rect.bottom() + 1.0);
+    painter.rect_filled(sep, 0.0, c.border.to_color32());
     ruler_marks(painter, rect, marks, x0, beat_w, sig, cx);
 }
 
@@ -235,9 +215,8 @@ fn ruler_marks(
         return;
     }
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(marks));
-    let ink = c.menu_fill.to_color32();
+    let ink = c.border.to_color32();
     let label = c.text.to_color32().gamma_multiply(LABEL_ALPHA);
-    let q = q(m);
     let d = sig.steps_per_beat();
     let s = spacings(f64::from(m.u(MARK_U) / beat_w), sig);
     let n = units_per_beat(s[0], d);
@@ -247,24 +226,29 @@ fn ruler_marks(
         at(marks.left()).floor() as i64,
         at(marks.right()).ceil() as i64,
     );
-    let baseline = baseline_top(rect, m);
-    let tall = baseline - rect.top();
+    // Only every n-th bar is labelled, n the first of 1, 2, 4, 8, 16, 32, 64 whose bars span at least 40 pt.
+    let bar_w = beat_w * f32::from(sig.bar_beats());
+    let label_every = [1i64, 2, 4, 8, 16, 32, 64]
+        .into_iter()
+        .find(|&k| k as f32 * bar_w >= LABEL_MIN_GAP_PT)
+        .unwrap_or(64);
+    let bar_units = i64::from(n) * i64::from(sig.bar_beats());
     let font = m.font_id(FontSize::Pt12);
-    let label_top = rect.top() + LABEL_Y * (rect.height() - 2.0 * q);
     for (j, level) in self::marks(from, to, s, n) {
-        let x = x0 + j as f32 * step_w;
-        let h = match level {
-            Level::Top => TOP_TICK,
-            Level::Mid => MID_TICK,
-            Level::Fine => FINE_TICK,
-        };
-        let tick = Rect::from_x_y_ranges(x - q / 2.0..=x + q / 2.0, baseline - h * tall..=baseline);
-        painter.rect_filled(tick, 0.0, ink);
-        if level == Level::Top && x >= marks.left() {
-            let at = pos2(x + m.u(LABEL_X), label_top);
-            let text = self::label(j, n, sig);
-            painter.text(at, Align2::LEFT_TOP, text, font.clone(), label);
+        // Only top-level marks exactly on a bar line, and only every `label_every`-th bar: a 1 pt tick spanning
+        // the full ruler height and the 1-based bar number only, vertically centred, 3 pt right of the bar line.
+        if level != Level::Top || j % bar_units != 0 || (j / bar_units) % label_every != 0 {
+            continue;
         }
+        let x = x0 + j as f32 * step_w;
+        if x < marks.left() {
+            continue;
+        }
+        let tick = Rect::from_x_y_ranges(x - 0.5..=x + 0.5, rect.y_range());
+        painter.rect_filled(tick, 0.0, ink);
+        let at = pos2(x + LABEL_X_PT, rect.center().y);
+        let text = self::label(j, n, sig);
+        painter.text(at, Align2::LEFT_CENTER, text, font.clone(), label);
     }
 }
 
@@ -302,11 +286,10 @@ pub fn scroll_thumb(
     painter.rect_filled(bar, 0.0, ink);
 }
 
-/// The playhead line, the same in every editor grid: at `x`, from the top of `grid` to its bottom, a `text` line
-/// ceil(1.5·t) px wide on a `background` α 0.3 shadow 1 px wider each side (t = ceil(U/16) px), on whole device pixels
-/// about the pixel edge nearest `x` (an odd width's extra pixel right of it). It is drawn whenever `x` lies within the
-/// grid's width, stopped or playing; `painter` clips it (the playlist's lets its left half show in the gap after the
-/// header column). The ruler part is the play box's.
+/// The playhead line, the same in every editor grid: at `x`, from the top of `grid` to its bottom, a 1 pt `accent`
+/// line with no shadow, on whole device pixels about the pixel edge nearest `x`. It is drawn whenever `x` lies within
+/// the grid's width, stopped or playing; `painter` clips it (the playlist's lets its left half show in the gap after
+/// the header column). On the ruler the playhead's start is marked by [`play_start_marker`].
 pub fn playhead_line(painter: &Painter, grid: Rect, x: f32, cx: &UiCtx) {
     painter.extend(playhead_line_shapes(grid, x, cx));
 }
@@ -319,26 +302,45 @@ pub fn playhead_line_shapes(grid: Rect, x: f32, cx: &UiCtx) -> Vec<Shape> {
     line_shapes(x, grid.y_range(), 1.0, cx)
 }
 
-/// The playhead line's two bands at `x` over `ys` ([`playhead_line`]), at `alpha`.
+/// The playhead line at `x` over `ys` ([`playhead_line`]), at `alpha`: one 1 pt `accent` band, no shadow.
 fn line_shapes(x: f32, ys: Rangef, alpha: f32, cx: &UiCtx) -> Vec<Shape> {
     let (c, m) = (&cx.theme.colors, cx.m);
-    let (ppp, t) = (m.ppp(), m.t() * m.ppp());
-    let w = (1.5 * t).ceil();
+    let ppp = m.ppp();
+    let w = ppp; // 1 pt, in device px.
     let left = (x * ppp).round() - (w / 2.0).floor();
-    let band = |from: f32, w: f32, color: Color32| {
-        let xs = from / ppp..=(from + w) / ppp;
-        Shape::rect_filled(Rect::from_x_y_ranges(xs, ys), 0.0, color)
-    };
-    let shadow = c
-        .background
-        .to_color32()
-        .gamma_multiply(SHADOW_ALPHA * alpha);
-    let text = c.text.to_color32().gamma_multiply(alpha);
-    vec![band(left - 1.0, w + 2.0, shadow), band(left, w, text)]
+    let xs = left / ppp..=(left + w) / ppp;
+    let ink = c.accent.to_color32().gamma_multiply(alpha);
+    vec![Shape::rect_filled(Rect::from_x_y_ranges(xs, ys), 0.0, ink)]
 }
 
-/// The play box's fade target in every editor: shown only while the transport is stopped and no floating row (`menu`)
-/// shows, so while playing only the grid line shows. The ruler's keyboard focus is no condition here: no ruler takes
+/// The playhead's start marker: a 9 × 6 pt triangle at the play-start `x` below `ruler`, its top 6 pt above the
+/// ruler's bottom edge and its point on it, in `text`. Shown only while the transport runs or the playhead is past
+/// beat 0 (`running || beat > 0`). The host calls this with its play-start x and beat: [`PlayheadKnob`] never learns
+/// the beat, so it cannot draw the marker itself.
+pub fn play_start_marker(
+    painter: &Painter,
+    ruler: Rect,
+    x: f32,
+    running: bool,
+    beat: f64,
+    cx: &UiCtx,
+) {
+    if !running && beat <= 0.0 {
+        return;
+    }
+    if !ruler.x_range().contains(x) {
+        return;
+    }
+    let top = ruler.bottom() - 6.0;
+    painter.add(Shape::convex_polygon(
+        vec![pos2(x - 4.5, top), pos2(x + 4.5, top), pos2(x, ruler.bottom())],
+        cx.theme.colors.text.to_color32(),
+        Stroke::NONE,
+    ));
+}
+
+/// The playhead handle's fade target in every editor: shown only while the transport is stopped and no floating row
+/// (`menu`) shows, so while playing only the grid line shows. The ruler's keyboard focus is no condition here: no ruler takes
 /// the focus (`ui::focus`).
 pub fn knob_shown(playing: bool, menu: bool) -> bool {
     !playing && !menu
@@ -348,23 +350,20 @@ pub fn knob_shown(playing: bool, menu: bool) -> bool {
 /// - a tap (released within 0.3 s, or pressed and released in one frame: a touchpad's tap-to-click) sets the playhead
 ///   to the grid line nearest it (the host stops a playing transport instead, and deselects);
 /// - a long press (0.3 s) starts a range on the grid line nearest the press, and the finger drags the other edge
-///   along the grid; moving more than 0.5 U up or down first cancels it, moving sideways does not. A press on an
-///   edge's 1 U handle drags that edge at once;
-/// - the released edge gets a `+` button below the ruler, which opens the region menu.
+///   along the grid; moving more than 0.5 U up or down first cancels it, moving sideways does not. A press within
+///   10 pt of an edge drags that edge at once;
+/// - a right-click on the loop row below the ruler opens the region menu.
 ///
 /// The edges come as close as one snap unit at the current zoom (issue #41; zoomed in, Auto follows the grid's lines
 /// below a step), one tick with Snap off.
 ///
-/// The range itself is the song's play loop, which the host keeps; this keeps only the gesture. It is drawn on the
-/// ruler alone: a `controlFill` rect (`moduleFill` while an edge is dragged) from the ruler's top, 3 t short of its
-/// bottom, the ticks and numbers over it, and a bar in the channel colour on each edge, 4 t wide (12 t while
-/// dragged), t = ceil(U/16) px. The `+` (font 3) is drawn in 12 pt, the fourth of the app's sizes, and stays while the
-/// range has the edge it sits on; a press held over a focus loss taps nothing.
+/// The range itself is the song's play loop, which the host keeps; this keeps only the gesture. It is drawn as an
+/// `accent` fill at α 0.18 over the ruler, the ticks and numbers over it, and a 6 pt `accent` band vertically centred
+/// in the 14 pt loop row below the ruler ([`LOOP_ROW`]); the edges have no visual, and with no range the loop row is
+/// transparent with a 1 pt hairline outline in the hint colour. A press held over a focus loss taps nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RangeSelect {
     gesture: Gesture,
-    /// The edge (a tick) whose `+` button shows.
-    plus: Option<u32>,
     /// The region menu is open, centred here.
     menu: Option<Pos2>,
 }
@@ -426,20 +425,19 @@ impl RangeSelect {
         matches!(self.gesture, Gesture::Edge { .. })
     }
 
-    /// The view scrolled or zoomed sideways: the `+` hides and a press waiting for its long press is cancelled.
+    /// The view scrolled or zoomed sideways: a press waiting for its long press is cancelled.
     pub fn view_moved(&mut self) {
-        self.plus = None;
         if self.pending() {
             self.gesture = Gesture::Cancelled;
         }
     }
 
-    /// Closes the region menu and the range's `+` button: their editor stopped showing. The range stays (the song's).
+    /// Closes the region menu: its editor stopped showing. The range stays (the song's).
     pub fn close_popups(&mut self) {
-        (self.plus, self.menu) = (None, None);
+        self.menu = None;
     }
 
-    /// The gestures on `at.strip`, the range over the ruler (paint the ruler first), its `+` button and the region menu
+    /// The gestures on `at.strip`, the range over the ruler (paint the ruler first) and the region menu
     /// (`scale_tools`: the piano roll's items too). The host stores [`RulerOutput::range`] as the song's play loop.
     pub fn show(
         &mut self,
@@ -482,7 +480,7 @@ impl RangeSelect {
                 [(r.start, r.end), (r.end, r.start)]
                     .into_iter()
                     .map(|(edge, other)| ((p.x - x(edge)).abs(), edge, other))
-                    .filter(|&(d, ..)| d <= m.u(HANDLE_W) / 2.0)
+                    .filter(|&(d, ..)| d <= HANDLE_PT)
                     .min_by(|a, b| a.0.total_cmp(&b.0))
             })
         };
@@ -532,7 +530,6 @@ impl RangeSelect {
                     moving: fixed,
                     was: at.range,
                 };
-                self.plus = None;
                 if at.range.is_some() {
                     out.range = Some(None);
                 }
@@ -558,7 +555,6 @@ impl RangeSelect {
                 out.range = Some(range);
             }
             if !down {
-                self.plus = range.map(|_| *moving);
                 self.gesture = Gesture::Idle;
             }
         }
@@ -568,28 +564,8 @@ impl RangeSelect {
 
         let range = out.range.unwrap_or(at.range);
         self.paint(ui, at, range, cx);
-        if let Some(r) = range
-            && let Some(edge) = self.plus.filter(|&e| e == r.start || e == r.end)
-            && at.strip.x_range().contains(x(edge))
-        {
-            let (c, d) = (&cx.theme.colors, m.u(PLUS_D));
-            let center = pos2(x(edge), at.strip.bottom() + d / 2.0);
-            let button =
-                filled_circle_button(ui, id.with("plus"), center, d, c.menu_fill.to_color32());
-            let font = m.font_id(FontSize::Pt12);
-            ui.painter().text(
-                center,
-                Align2::CENTER_CENTER,
-                "+",
-                font,
-                c.text.to_color32(),
-            );
-            if button.clicked() {
-                self.menu = Some(center);
-            }
-        }
         let Some(range) = range else {
-            (self.plus, self.menu) = (None, None);
+            self.menu = None;
             return out;
         };
         let Some(center) = self.menu else {
@@ -610,40 +586,36 @@ impl RangeSelect {
         out
     }
 
-    /// The range over the ruler (type docs).
+    /// The range over the ruler and its loop row (type docs).
     fn paint(&self, ui: &egui::Ui, at: &RangeRuler, range: Option<TimeRange>, cx: &UiCtx) {
-        let Some(r) = range else { return };
-        let (c, m) = (&cx.theme.colors, cx.m);
-        let t = m.t();
-        let ys = at.strip.top()..=at.strip.bottom() - 3.0 * t;
+        let c = &cx.theme.colors;
+        // The loop row sits below the strip, so this paints on the unclipped painter, not `painter_at(at.strip)`.
+        let painter = ui.painter();
+        let row = Rect::from_x_y_ranges(
+            at.strip.x_range(),
+            at.strip.bottom()..=at.strip.bottom() + LOOP_ROW,
+        );
+        let Some(r) = range else {
+            // No loop: the row stays transparent, with a 1 pt hairline outline in the hint colour.
+            painter.rect_stroke(
+                row,
+                0.0,
+                Stroke::new(1.0, c.text_hint.to_color32()),
+                StrokeKind::Inside,
+            );
+            return;
+        };
         let x = |tick: u32| at.axis.x(tick.into());
-        let rect = Rect::from_x_y_ranges(x(r.start)..=x(r.end), ys.clone());
-        let moving = match self.gesture {
-            Gesture::Edge { moving, .. } => Some(moving),
-            _ => None,
-        };
-        let fill = if moving.is_some() {
-            c.module_fill
-        } else {
-            c.control_fill
-        };
-        let painter = ui.painter_at(at.strip);
-        painter.rect_filled(rect, 0.0, fill.to_color32());
+        let rect = Rect::from_x_y_ranges(x(r.start)..=x(r.end), at.strip.y_range());
+        painter.rect_filled(rect, 0.0, c.accent.to_color32().gamma_multiply(0.18));
         let over = painter.with_clip_rect(painter.clip_rect().intersect(rect));
         let (x0, beat_w) = (at.axis.origin, at.axis.beat_w);
         ruler_marks(&over, at.strip, at.strip, x0, beat_w, at.sig, cx);
-        // Suhina's loop brace: a 6 pt bar in the accent along the range's bottom, under the ruler's
-        // numbers (`loop-region[checked]`). The fill above it stays: it is the selected region.
-        let bar = Rect::from_x_y_ranges(
-            x(r.start)..=x(r.end),
-            rect.bottom() - 6.0..=rect.bottom(),
-        );
+        // Suhina's loop brace (`loop-region[checked]`): a 6 pt accent band, vertically centred in the 14 pt
+        // loop row below the ruler. The edges have no visual.
+        let bar_y = row.center().y - LOOP_BAR / 2.0..=row.center().y + LOOP_BAR / 2.0;
+        let bar = Rect::from_x_y_ranges(x(r.start)..=x(r.end), bar_y);
         painter.rect_filled(bar, 0.0, c.accent.to_color32());
-        for edge in [r.start, r.end] {
-            let w = if moving == Some(edge) { 12.0 } else { 4.0 } * t;
-            let bar = Rect::from_x_y_ranges(x(edge) - w / 2.0..=x(edge) + w / 2.0, ys.clone());
-            painter.rect_filled(bar, 0.0, at.ink);
-        }
     }
 }
 
@@ -679,13 +651,9 @@ pub enum KnobGesture {
     Drop(f32),
 }
 
-/// The play box: the playhead's handle on the ruler, right of the playhead line.
-/// - Its box: left edge on the playhead x, 1.72 U wide, h − 0.16 U tall, 0.08 U in from the ruler's top and bottom,
-///   square left corners and 0.15 U right ones. `menuFill`, with icon 3 (play) in `text` at α 0.85·a, scale 0.82; with
-///   record armed icon 5 in `recordColor` at α a on 0.78·`menuFill` + 0.22·`recordColor`. It draws the ruler part of
-///   the playhead line on itself ([`playhead_line`]'s bands), from its top to 0.175 h below the ruler. Hovered, the
-///   fill is ×1.25. Clipped to the ruler's width at its right end.
-/// - It keeps its size pressed, hovered, dragged and fading: no hover scale, press growth or wobble.
+/// The playhead's handle on the ruler, right of the playhead line: it draws nothing — the play box is gone (F3);
+/// only its touch and fade remain, and the host draws the playhead line ([`playhead_line`]) and the start marker
+/// ([`play_start_marker`]).
 /// - It fades toward the host's target ([`knob_shown`]): a ← a + (target − a)(1 − e^(−13.33·Δt)), snapping within
 ///   0.001, tracking the live playhead as it fades (jumping with SETTINGS `Animation` reduced). At a = 0 it takes no
 ///   touch.
@@ -693,13 +661,13 @@ pub enum KnobGesture {
 ///   (released within 0.3 s, within the 0.5 U calm zone: the shared law, [`gesture`]; or pressed and released in one
 ///   frame) is [`KnobGesture::Tap`].
 /// - Moving more than 0.5 U sideways makes the press a drag: the playhead follows the finger less its grab offset (the
-///   box does not jump under the finger; the host maps [`PlayheadKnob::dragging`] to the snapped beat), and the
-///   release is [`KnobGesture::Drop`]. A press that moved only up or down does nothing.
+///   host maps [`PlayheadKnob::dragging`] to the snapped beat), and the release is [`KnobGesture::Drop`]. A press
+///   that moved only up or down does nothing.
 ///
 /// Neither drawn nor touched while the playhead is off the ruler; a press held over a focus loss does nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayheadKnob {
-    /// Record is armed: the box shows icon 5 (REC) in place of 3 (play). The host sets it each frame.
+    /// Record is armed. The host sets it each frame; the box that showed it is gone, so it has no visual now.
     pub armed: bool,
     alpha: f32,
     press: Option<KnobPress>,
@@ -779,8 +747,9 @@ impl PlayheadKnob {
         tick
     }
 
-    /// The box on `ruler` (the time ruler) at the playhead `x`, given every frame (while it is dragged, the host's
-    /// mapping of [`Self::dragging`]); `shown` is the fade's target.
+    /// The playhead's touch on `ruler` (the time ruler) at the playhead `x`, given every frame (while it is dragged,
+    /// the host's mapping of [`Self::dragging`]); `shown` is the fade's target. It draws nothing: the play box is
+    /// gone, and the host draws the line and the start marker.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -860,49 +829,7 @@ impl PlayheadKnob {
         if self.alpha != target {
             ui.ctx().request_repaint();
         }
-        if self.alpha > 0.0 && on {
-            let hovered = response.is_some_and(|r| r.hovered());
-            self.paint(ui, ruler, x, hovered, cx);
-        }
         out
-    }
-
-    /// The box at the playhead `x` on `ruler`, hovered or not (type docs).
-    fn paint(&self, ui: &egui::Ui, ruler: Rect, x: f32, hovered: bool, cx: &UiCtx) {
-        let (c, m, a) = (&cx.theme.colors, cx.m, self.alpha);
-        let inset = m.u(BOX_INSET);
-        let rect = Rect::from_x_y_ranges(
-            x..=x + m.u(BOX_W),
-            ruler.top() + inset..=ruler.bottom() - inset,
-        );
-        let menu_fill = c.menu_fill.to_color32();
-        let (fill, icon, ink) = if self.armed {
-            let fill = crate::ui::clips::mix(c.menu_fill, RECORD_COLOR, BOX_ARMED_MIX);
-            let ink = RECORD_COLOR.to_color32().gamma_multiply(a);
-            (fill.to_color32(), IconId::Record, ink)
-        } else {
-            let ink = c.text.to_color32().gamma_multiply(BOX_ICON_ALPHA * a);
-            (menu_fill, IconId::Play, ink)
-        };
-        let fill = if hovered {
-            widgets::brighter(fill, 1.25)
-        } else {
-            fill
-        };
-        let r = m.u(BOX_R) as u8;
-        let radius = CornerRadius {
-            nw: 0,
-            sw: 0,
-            ne: r,
-            se: r,
-        };
-        // Clipped to the ruler's width, and down to the line's end below it.
-        let below = ruler.bottom() + BOX_LINE_BELOW * ruler.height();
-        let clip = Rect::from_x_y_ranges(ruler.x_range(), ruler.top()..=below);
-        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(clip));
-        painter.rect_filled(rect, radius, fill.gamma_multiply(a));
-        painter.extend(line_shapes(x, Rangef::new(rect.top(), below), a, cx));
-        draw_icon(&painter, rect, icon, ink, BOX_ICON, m);
     }
 }
 

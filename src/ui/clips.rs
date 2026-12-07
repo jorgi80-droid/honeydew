@@ -190,6 +190,11 @@ pub(crate) const CORNER: f32 = 0.0625;
 const NAME_BAR_H: f32 = 22.0;
 /// The size of a muted clip's mark, in points (Suhina's paint_clip MUTE_MARK).
 const MUTE_MARK: f32 = 9.0;
+/// A MIDI note bar's height, in points: fixed, never scaled with U (Suhina's paint_clip draws its notes 2 pt tall).
+const NOTE_H: f32 = 2.0;
+/// An audio clip's envelope button: its side, in points, and the least clip width that takes one.
+const ENVELOPE_BUTTON_D: f32 = 14.0;
+const ENVELOPE_BUTTON_LEAST: f32 = 48.0;
 /// A muted clip's body (Suhina's muted_clip_gray): the base sheet's `arrangement clip[muted]`.
 const MUTED_BODY: Rgba = Rgba::hex(0xA9A6A0);
 /// The same, while the muted clip is selected.
@@ -217,8 +222,6 @@ const NAME_H: f32 = 0.7;
 const NAME_K: usize = 5;
 /// The miniature ends this many t above the clip box's bottom.
 const CONTENT_END_T: f32 = 6.0;
-/// The frame: `background` at this alpha, a device pixel around the clip box.
-const FRAME_ALPHA: f32 = 0.3;
 /// Where the middle stop of the miniature's tint sits.
 const TINT_MID: f32 = 0.66;
 /// An automation miniature and an audio waveform sample the tint here.
@@ -667,11 +670,19 @@ impl Clips {
                         look,
                         clip_box(rect, m),
                         axis,
+                        app.song.time_sig.bar_beats(),
                     );
                 };
                 draw(&painter);
                 if !channel.lanes[r.lane].collapsed {
-                    fades::paint(&painter, &app.cx, clip, clip_box(rect, m), axis);
+                    // The fade line in the clip's waveform ink (muted: stepped back toward the body).
+                    let (body_color, _, ink, _) = clip_colours(channel, look, &app.cx.theme);
+                    let wave_ink = if look.dimmed {
+                        mix(body_color, ink, 0.6).to_color32()
+                    } else {
+                        ink.to_color32()
+                    };
+                    fades::paint(&painter, &app.cx, clip, clip_box(rect, m), axis, wave_ink);
                 }
                 // #187: a stretch still rendering pulses `LOADING...` over its clip, as a picker's loading row does.
                 let slot = clip.file.sample.as_deref();
@@ -2223,32 +2234,26 @@ struct Look {
     picked: Option<u64>,
 }
 
-impl Look {
-    /// Whether repeat `i` is dimmed.
-    fn dims(self, i: u64) -> bool {
-        self.dimmed || self.picked.is_some_and(|p| p != i)
-    }
-}
-
 /// A clip of `lane` in its clip box `b` ([`clip_box`]) on `painter`, which is clipped to the grid
 /// (a = playlistTrackBackgroundTransparency). Suhina's clip (`paint_clip` in
 /// `suhina-ui/crates/ui/src/arrangement/arrangement_view/clip.rs`), radius 2 pt:
 /// 1. the current clip only: its frame F ([`current_frame`]) filled with `background`, then with `text` at α a, so a
 ///    ring 1.5t wide shows round the clip on every side; its outline comes after every clip ([`paint_outline`]);
-/// 2. the frame: `background` at α 0.3 over the box grown by a device pixel;
-/// 3. the body: the channel colour at 82 % over `moduleFill` (+12 while the current clip), grey (`menuFill`) while
-///    muted; a name bar 22 pt tall (only when the box is at least 36 pt tall, at most half its height less 1 pt) a
-///    hair off the body, its top corners rounded, with a quiet divider under it; a 3 px leading edge down the left
-///    side (4 px while current) in the body's readable ink at half strength, the raw channel colour while muted;
-///    the grid showing through the body under the content (beat lines at 10 % of the ink, bar lines at 20 %);
-/// 4. the name ([`clip_name`]): 12 pt in the body's readable ink, in the name bar 7 pt in and 5 pt from the right
-///    end, 3 pt from its top and bottom, left-aligned and centred, a middle ellipsis keeping 5; too low for a bar,
-///    the name shows in the body instead and no content draws;
-/// 5. its loop repeats ([`repeats`]): a `background` triangle pointing down at each one's start from the second on,
-///    below the name bar, and the miniature of the notes ([`notes`]), automation ([`automation`]) or sample (`wave`,
-///    [`waveform`]) in the content rect, below the name bar to 6t above its bottom, in the body's readable ink,
-///    flat; a dimmed repeat ([`Look::dims`]) stepped back toward the body. A loop narrower than a pixel draws no
-///    repeats, and a collapsed track's clip none (#83): its name alone.
+/// 2. the body: the channel colour at 82 % over `moduleFill`, grey while muted, the selection fill
+///    (`selection_background`) while the current clip (and not muted); a name bar 22 pt tall (only when the box is
+///    at least 36 pt tall, at most half its height less 1 pt) a hair off the body, its top corners rounded, with a
+///    quiet divider under it; a 3 px leading edge down the left side (4 px while current) in the body's readable
+///    ink at half strength, the raw channel colour while muted or selected; the grid showing through the body under
+///    the content (adaptive grid lines at 10 % of the ink, bar lines at 20 %);
+/// 3. the name ([`clip_name`]): 12 pt in the name bar's readable ink, in the name bar 7 pt in and 5 pt from the
+///    right end, 3 pt from its top and bottom, left-aligned and centred, a middle ellipsis keeping 5; an audio clip
+///    at least 48 pt wide carries a 14 pt envelope button at the bar's left end and its name starts 18 pt further
+///    right; too low for a bar, the name shows in the body instead and no content draws;
+/// 4. its loop repeats ([`repeats`]): a 1 px vertical seam at each one's start from the second on, with a shallow
+///    notch cut into the top edge where a pass is at least 64 pt wide, and the miniature of the notes ([`notes`]),
+///    automation ([`automation`]) or sample (`wave`, [`waveform`]) in the content rect, 3 pt in from the body's
+///    edges, in the body's readable ink, flat, every repeat alike. A loop narrower than a pixel draws no repeats,
+///    and a collapsed track's clip none (#83): its name alone.
 #[allow(clippy::too_many_arguments)]
 fn paint_clip(
     painter: &Painter,
@@ -2260,38 +2265,30 @@ fn paint_clip(
     look: Look,
     b: Rect,
     axis: TimeAxis,
+    bar_beats: u32,
 ) {
     let UiCtx { theme, m } = *cx;
-    let (px, t) = (1.0 / m.ppp(), m.t());
+    let px = 1.0 / m.ppp();
     let (bg, text) = (theme.colors.background, theme.colors.text);
     let alpha = |c: Rgba, a: f32| Rgba { a, ..c }.to_color32();
-    let r = m.u(CORNER);
     if look.current {
         let (lit, lit_r, lit_a) = current_frame(cx, b, look.dimmed);
         painter.rect_filled(lit, lit_r, bg.to_color32());
         painter.rect_filled(lit, lit_r, alpha(text, lit_a));
     }
-    painter.rect_filled(b.expand(px), r + px, alpha(bg, FRAME_ALPHA));
     let color = channel_color(channel.hue, theme);
     let body = painter.with_clip_rect(painter.clip_rect().intersect(b));
-    // Suhina's clip body: the channel colour at 82 % over `moduleFill`, brighter (+12) while the current clip,
-    // grey while muted; its readable ink is dark on a light body, light on a dark one.
-    let strength = if look.current { 0.94 } else { 0.82 };
-    let body_color = if look.dimmed {
-        // A muted clip's body is the base sheet's muted grey (Suhina's clip_body ->
-        // muted_clip_gray): #A9A6A0, or #BDBAB4 while selected. Not menu_fill — that is a
-        // dark surface and makes a muted clip read as a hole instead of a grey clip.
-        if look.current { MUTED_BODY_SELECTED } else { MUTED_BODY }
-    } else {
-        mix(theme.colors.module_fill, color, strength)
-    };
-    let ink = ink_on(body_color, theme);
-    body.rect_filled(b, r, body_color.to_color32());
+    let (body_color, own_body, ink, name_ink) = clip_colours(channel, look, theme);
+    body.rect_filled(b, 2.0, body_color.to_color32());
     let bar_h = name_bar_h(b);
     let edge_w = if look.current { 4.0 } else { 3.0 };
+    // An audio clip's envelope button: a lit toggle at the name bar's left end, drawn only, with no
+    // toggle behaviour (that needs editing state, not face-only).
+    let env_button = bar_h.is_some() && b.width() >= ENVELOPE_BUTTON_LEAST && wave.is_some();
     if let Some(bar_h) = bar_h {
         let bar = Rect::from_x_y_ranges(b.x_range(), b.top()..=b.top() + bar_h);
-        let bar_fill = mix(body_color, ink, 0.045);
+        // The name bar keeps the clip's own body, not the selection fill.
+        let bar_fill = mix(own_body, name_ink, 0.045);
         body.rect_filled(
             bar,
             egui::CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 },
@@ -2308,6 +2305,29 @@ fn paint_clip(
             0.0,
             mix(body_color, line_ink, 0.4).to_color32(),
         );
+        if env_button {
+            // The envelope button: 14 pt square, centred in the bar, its left edge 4 pt in from the
+            // clip's visible left edge (`b.left()` clamped to the painter's clip rect — `paint_clip`
+            // has no `row`, so this is the visible clip left). A lit toggle face (`control_selected`,
+            // radius 2 pt, as the cue button) with a 5-point envelope polyline in `background`.
+            let btn = Rect::from_min_size(
+                pos2(body.clip_rect().left() + 4.0, b.top() + bar_h / 2.0 - ENVELOPE_BUTTON_D / 2.0),
+                Vec2::splat(ENVELOPE_BUTTON_D),
+            );
+            body.rect_filled(btn, 2.0, theme.colors.control_selected.to_color32());
+            let g = btn.shrink(3.0);
+            let glyph = [
+                pos2(g.left(), g.top() + g.height() * 0.75),
+                pos2(g.left() + g.width() * 0.25, g.top() + g.height() * 0.2),
+                pos2(g.left() + g.width() * 0.5, g.top() + g.height() * 0.55),
+                pos2(g.left() + g.width() * 0.75, g.top() + g.height() * 0.2),
+                pos2(g.right(), g.top() + g.height() * 0.75),
+            ];
+            body.add(egui::Shape::line(
+                glyph.to_vec(),
+                Stroke::new(1.3, theme.colors.background.to_color32()),
+            ));
+        }
     }
     // The leading edge, over the name bar's left end: the raw channel colour while muted or
     // selected (Suhina's paint_clip: edge_ink = rgb(clip.color) when off or selection_fill is
@@ -2323,40 +2343,54 @@ fn paint_clip(
         egui::CornerRadius { nw: 2, ne: 0, sw: 2, se: 0 },
         edge_ink.to_color32(),
     );
-    // The grid shows through the body, under the waveform: beat lines at 10% of the ink, bar lines
-    // (every 4 beats) at 20%. The name and the content draw over them.
+    // The grid shows through the body, under the waveform: lines only at the adaptive grid's positions
+    // (the background's law: coarsen the step until the lines are at least 8 pt apart), bar lines at 20 %
+    // of the ink, the rest at 10 %. A line is 1 pt, centred on its mark. The name and the content draw
+    // over them.
     let grid_top = bar_h.map_or(b.top() + 2.0, |h| b.top() + h);
     let (beat_ink, bar_ink) = (mix(body_color, ink, 0.1), mix(body_color, ink, 0.2));
-    let first_beat = (axis.tick(b.left()) / f64::from(PPQ)).ceil() as i64;
-    let last_beat = (axis.tick(b.right()) / f64::from(PPQ)).floor() as i64;
-    for beat in first_beat..=last_beat {
-        let x = axis.x(beat as f64 * f64::from(PPQ));
+    let bar_ticks = f64::from(bar_beats) * f64::from(PPQ);
+    let mut step = f64::from(PPQ);
+    while step * f64::from(axis.beat_w) < 8.0 && step < 1e9 {
+        step *= 2.0;
+    }
+    let first = (axis.tick(b.left()) / step).ceil() as i64;
+    let last = (axis.tick(b.right()) / step).floor() as i64;
+    for k in first..=last {
+        let tick = k as f64 * step;
+        let x = axis.x(tick).round() + 0.5;
         if x <= b.left() + 1.0 || x >= b.right() - 1.0 {
             continue;
         }
-        let on_bar = beat % 4 == 0;
+        let on_bar = tick % bar_ticks == 0.0;
         body.vline(
             x,
             grid_top..=b.bottom(),
-            Stroke::new(px, if on_bar { bar_ink } else { beat_ink }.to_color32()),
+            Stroke::new(1.0, if on_bar { bar_ink } else { beat_ink }.to_color32()),
         );
     }
     let left = (b.left() + NAME_LEFT_PT).max(painter.clip_rect().left());
     // A clip turned off itself (clip.muted) carries a mute mark before its name: a 9 pt ring
-    // crossed by a slash, in the name's ink, centred in the name bar (or the body, when the
+    // crossed by a slash, in the name bar's ink, centred in the name bar (or the body, when the
     // clip is too low for a bar); the name then starts 13 pt further right (Suhina's
     // paint_clip: MUTE_MARK, mute_mark_center, after_mute_mark, paint_mute_mark). A clip on
-    // a muted track has none — only a clip muted itself.
-    let mute_mark = clip.muted.then(|| {
-        let x = left + MUTE_MARK / 2.0;
-        match bar_h {
-            Some(bar_h) => pos2(x, b.top() + bar_h / 2.0),
-            None => pos2(x, b.center().y),
-        }
-    });
+    // a muted track has none — only a clip muted itself. No mark on a clip too low for one
+    // (under 13 pt tall), or where the name left after it would be under 11 pt wide; the mark
+    // sits past the envelope button where one draws.
+    let after_env = if env_button { left + 18.0 } else { left };
+    let mute_mark = (clip.muted
+        && b.height() >= 13.0
+        && (b.right() - NAME_RIGHT_PT) - (after_env + MUTE_MARK + 4.0) >= 11.0)
+        .then(|| {
+            let x = after_env + MUTE_MARK / 2.0;
+            match bar_h {
+                Some(bar_h) => pos2(x, b.top() + bar_h / 2.0),
+                None => pos2(x, b.center().y),
+            }
+        });
     if let Some(center) = mute_mark {
         let r = MUTE_MARK / 2.0 - 0.5;
-        let stroke = Stroke::new(1.25 * px, ink.to_color32());
+        let stroke = Stroke::new(1.25, name_ink.to_color32());
         body.circle_stroke(center, r, stroke);
         let reach = r * std::f32::consts::FRAC_1_SQRT_2;
         body.line_segment(
@@ -2364,7 +2398,11 @@ fn paint_clip(
             stroke,
         );
     }
-    let left = if mute_mark.is_some() { left + MUTE_MARK + 4.0 } else { left };
+    let left = if mute_mark.is_some() {
+        after_env + MUTE_MARK + 4.0
+    } else {
+        after_env
+    };
     let name = match bar_h {
         Some(bar_h) => Rect::from_x_y_ranges(
             left..=b.right() - NAME_RIGHT_PT,
@@ -2377,7 +2415,8 @@ fn paint_clip(
     };
     if name.width() > 0.0 {
         // One size for all text (Camila): the clip name is always 12 pt, truncated with an
-        // ellipsis where it does not fit, never shrunk to fit.
+        // ellipsis where it does not fit, never shrunk to fit. The name is in the name bar's
+        // ink (the own body's), not the selection fill's.
         let font = m.font_id(FontSize::Pt12);
         let label = clip_name(channel, lane, clip);
         truncated(
@@ -2386,7 +2425,7 @@ fn paint_clip(
             Align2::LEFT_CENTER,
             label,
             font,
-            ink.to_color32(),
+            name_ink.to_color32(),
             NAME_K,
         );
     }
@@ -2429,11 +2468,19 @@ fn paint_clip(
         clipped.circle_filled(pos2(x, b.top() - notch * 0.5), notch, bg.to_color32());
     }
     let area = Rect::from_x_y_ranges(
-        b.x_range(),
-        b.top() + bar_h..=b.bottom() - CONTENT_END_T * t,
+        (b.left() + 3.0)..=b.right(),
+        b.top() + bar_h + 3.0..=b.bottom() - 3.0,
     );
     let steps = lane.kind == LaneKind::Drums && lane.grid == DrumGrid::Steps;
-    // The repeats in runs that dim alike: before the picked one, it, and after it.
+    // Every repeat draws alike, at full ink: Suhina's paint_clip has no dimming of the non-picked
+    // repeats. The waveform steps back toward the body only while the clip itself is muted.
+    let wave_ink = if look.dimmed {
+        mix(body_color, ink, 0.6).to_color32()
+    } else {
+        ink.to_color32()
+    };
+    // The repeats in runs: before the picked one, it, and after it (the partition the dimming used to
+    // need; the ink no longer differs between runs).
     let p = look.picked.unwrap_or(all.end).clamp(all.start, all.end);
     for run in [
         all.start..p,
@@ -2445,23 +2492,23 @@ fn paint_clip(
         }
         let span = Rect::from_x_y_ranges(x(run.start)..=x(run.end), seen.y_range());
         let painter = body.with_clip_rect(seen.intersect(span));
-        let dim = look.dims(run.start);
-        let ink = |_velocity: u8| {
-            // Notes in the body's readable ink, flat: Suhina grades velocity only for ARA notes, which
-            // Honeydew has none of. A dimmed repeat steps back toward the body.
-            let t = if dim { 0.6 } else { 1.0 };
-            mix(body_color, ink, t).to_color32()
-        };
-        notes(&painter, clip, steps, area, axis, ink, m);
-        let ink = if dim {
-            mix(body_color, ink, 0.6).to_color32()
-        } else {
-            ink.to_color32()
-        };
-        automation(&painter, clip, area, axis, ink, m);
+        // Notes in the body's readable ink, flat: Suhina grades velocity only for ARA notes, which
+        // Honeydew has none of.
+        let note_ink = |_velocity: u8| ink.to_color32();
+        notes(&painter, clip, steps, area, axis, note_ink, m);
+        automation(&painter, clip, area, axis, ink.to_color32(), m);
         if let Some(wave) = wave {
-            waveform(&painter, clip, wave, area, axis, ink, m);
+            waveform(&painter, clip, wave, area, axis, wave_ink, m);
         }
+    }
+    // An audio clip with no sample to draw (missing, or no playable rate): a 1 pt hairline at the
+    // content area's vertical centre instead of an empty body.
+    if wave.is_none() && lane.kind == LaneKind::Audio {
+        let cy = area.center().y;
+        body.line_segment(
+            [pos2(area.left(), cy), pos2(area.right(), cy)],
+            Stroke::new(1.0, wave_ink),
+        );
     }
     // A selected clip's outline: a 1 pt stroke inside its own edge, in the body's ink at
     // 45 % (Suhina's paint_clip, drawn after the fades so it lies over the content).
@@ -2470,7 +2517,7 @@ fn paint_clip(
         body.rect_stroke(
             b,
             0.0,
-            Stroke::new(px, mix(body_color, ink, 0.45).to_color32()),
+            Stroke::new(1.0, mix(body_color, ink, 0.45).to_color32()),
             StrokeKind::Inside,
         );
     }
@@ -2486,6 +2533,30 @@ fn name_bar_h(b: Rect) -> Option<f32> {
 /// 4.5:1 on the body, black or white where neither does ([`ThemeColors::text_on`]).
 pub(crate) fn ink_on(body: Rgba, theme: &Theme) -> Rgba {
     theme.colors.text_on(body)
+}
+
+/// A clip's colours on `theme` ([`paint_clip`]'s law): the body, the name bar's own body, and each one's readable
+/// ink. The own body is the channel colour at 82 % over `moduleFill`, grey while muted (a muted clip's body is the
+/// base sheet's muted grey: #A9A6A0, or #BDBAB4 while selected — not `menu_fill`, a dark surface that makes a muted
+/// clip read as a hole instead of a grey clip); a selected clip's body is the selection fill instead
+/// (`selection_background`, #DBDAFF on theme 9), while its name bar keeps the own body.
+fn clip_colours(channel: &Channel, look: Look, theme: &Theme) -> (Rgba, Rgba, Rgba, Rgba) {
+    let color = channel_color(channel.hue, theme);
+    let own_body = if look.dimmed {
+        if look.current {
+            MUTED_BODY_SELECTED
+        } else {
+            MUTED_BODY
+        }
+    } else {
+        mix(theme.colors.module_fill, color, 0.82)
+    };
+    let body = if look.current && !look.dimmed {
+        theme.colors.selection_background
+    } else {
+        own_body
+    };
+    (body, own_body, ink_on(body, theme), ink_on(own_body, theme))
 }
 
 /// Honeydew change (#187): over an audio clip whose stretch still renders, in its clip box `b` at `t` seconds, the
@@ -2625,13 +2696,16 @@ fn audio_wave(
     (wave.per_beat > 0.0 && wave.per_beat.is_finite()).then_some((source, wave))
 }
 
-/// An audio clip's waveform in `area` in `ink`, by the audio editor's laws (a column a device pixel from min/max peaks,
-/// mono centred at h/2 with scale h/2, stereo in halves, a column under a pixel a pixel line, a reversed sample
-/// mirrored, Speed and a SYNC stretch in the scale): each loop pass from its start, up to the sample's end or the
-/// loop's, as the notes repeat. A loop narrower than a pixel draws nothing.
-/// A column reads the sample's summary where it covers whole blocks ([`columns`]), so it costs at most 2·256 frames.
 // ponytail: each frame re-scans every column's two partial ends, about 1 ms per channel per visible track; a per-clip
 // column cache (keyed by zoom and scroll) or a 16-frame second summary level if that shows up in a profile.
+/// The least content height that splits the waveform into stereo lanes.
+const STEREO_MIN_HEIGHT: f32 = 40.0;
+/// An audio clip's waveform in `area` in `ink`, by the audio editor's laws (a column a device pixel from min/max peaks,
+/// mono centred at h/2 with scale h/2, stereo in halves with a 2 pt gap between the lanes and only when the area is at
+/// least 40 pt tall, a column under a pixel a pixel line, a reversed sample mirrored, Speed and a SYNC stretch in the
+/// scale; peaks at 55 %): each loop pass from its start, up to the sample's end or the loop's, as the notes repeat. A
+/// loop narrower than a pixel draws nothing. A sample with no frames draws a 1 pt hairline at the area's centre.
+/// A column reads the sample's summary where it covers whole blocks ([`columns`]), so it costs at most 2·256 frames.
 fn waveform(
     painter: &Painter,
     clip: &Clip,
@@ -2646,6 +2720,15 @@ fn waveform(
     let Some(lp) = clip.loop_ticks().filter(|&lp| lp >= beats_per_px * ppq) else {
         return;
     };
+    // A sample with no frames has no peaks: a 1 pt hairline at the area's vertical centre.
+    if wave.frames == 0 {
+        let cy = area.center().y;
+        painter.line_segment(
+            [pos2(area.left(), cy), pos2(area.right(), cy)],
+            Stroke::new(1.0, ink),
+        );
+        return;
+    }
     // Pass k's content starts at base + k·loop; pass 0 is the one the clip starts in (at its offset).
     let start = f64::from(clip.start_tick);
     let base = start - (clip.offset_beats * ppq).rem_euclid(lp);
@@ -2653,7 +2736,9 @@ fn waveform(
     let from = axis.tick(seen.left()).max(start);
     let to = axis.tick(seen.right()).min(end_tick(clip));
     let sound = (wave.end() * ppq).min(lp);
-    let rows = wave_rows(area, source.summary.len() > 1);
+    // Stereo lanes only with at least two channels and room for them; below that, mixed.
+    let stereo = source.summary.len() > 1 && area.height() >= STEREO_MIN_HEIGHT;
+    let rows = wave_rows(area, stereo);
     let passes =
         ((from - base) / lp).floor().max(0.0) as u64..((to - base) / lp).ceil().max(0.0) as u64;
     for k in passes {
@@ -2666,26 +2751,31 @@ fn waveform(
         let width = ((axis.x(b) - x0) / px).ceil() as usize;
         let left = (axis.tick(x0) - at) / ppq;
         let span = ((left, beats_per_px), (x0, width));
-        painter.add(wave_mesh(source, wave, &rows, span, px, ink));
+        painter.add(wave_mesh(source, wave, &rows, span, px, ink, ink));
     }
 }
 
 /// The waveform's columns: `width` device-pixel columns (`px` wide) from `x0`, the first at content beat `left` and
-/// each `beats_per_px` on, of every channel ([`columns`]) about its row of `rows` ([`wave_rows`]), in `ink`. The sample
-/// strip draws its whole file with them too (Honeydew change, #124).
+/// each `beats_per_px` on, of every channel ([`columns`]) about its row of `rows` ([`wave_rows`]), in `peak` at 55 %
+/// and `rms` at full strength. There is no RMS data to draw yet — `rms` is reserved for it, and no RMS is invented
+/// here. The sample strip draws its whole file with them too (Honeydew change, #124).
 pub(crate) fn wave_mesh(
     source: &Waveform,
     wave: Wave,
     rows: &[(f32, f32)],
     ((left, beats_per_px), (x0, width)): ((f64, f64), (f32, usize)),
     px: f32,
-    ink: Color32,
+    peak: Color32,
+    rms: Color32,
 ) -> Mesh {
+    // Peaks at 55 %; `rms` stays for the RMS pass once the sample carries RMS data.
+    let _ = rms;
+    let peak_ink = peak.gamma_multiply(0.55);
     let mut mesh = Mesh::default();
     for ((samples, summary), &row) in source.channels().zip(rows) {
         let cols = columns(samples, summary, wave, left, beats_per_px, width);
         for (i, peak) in cols.into_iter().enumerate() {
-            add_column(&mut mesh, x0 + i as f32 * px, peak, row, px, ink);
+            add_column(&mut mesh, x0 + i as f32 * px, peak, row, px, peak_ink);
         }
     }
     mesh
@@ -2734,10 +2824,11 @@ pub(crate) fn sample(stops: &[Rgba; 3], t: f32) -> Rgba {
 }
 
 /// The notes (or drum hits, keyed by pad) the clip plays where the painter's clip rect reaches, every loop pass, as
-/// bars t tall in `area`: with lo and hi the content's lowest and highest key and p = the area's height
-/// / (hi − lo + 2), a key's bar is at y = bottom − t − (key − lo + 1)·p, from the note's start, max(its length, 2 px)
-/// wide (in a step-sequencer drum lane, `steps`, max(2t, a quarter beat)) and cut at its repeat's end, in the `ink` of
-/// its velocity.
+/// bars 2 pt tall ([`NOTE_H`]) in `area`: the used pitches only, packed with no gaps for empty ones, the lowest at
+/// the bottom, a key's bar at y = bottom − 2 − (row + 1)·p, p = the area's height / (rows + 1), from the note's start,
+/// (its length·beat width − 1) pt wide, at least 1 pt (in a step-sequencer drum lane, `steps`, max(2t, a quarter
+/// beat)) and cut at its repeat's end, in the `ink` of its velocity. Too crowded to read (the area's height over the
+/// row count under 1 pt), no notes draw at all.
 fn notes(
     painter: &Painter,
     clip: &Clip,
@@ -2765,16 +2856,30 @@ fn notes(
     let (px, t) = (1.0 / m.ppp(), m.t());
     let width = |len: f64| match steps {
         true => (2.0 * t).max(0.25 * axis.beat_w),
-        false => (len as f32 * axis.beat_w).max(2.0 * px),
+        false => (len as f32 * axis.beat_w - 1.0).max(1.0),
     };
-    // Keys from the whole content, so that nothing shifts while the playlist scrolls, and the widest note, in one pass.
-    let (lo, hi, widest) = (clip.events.iter().filter_map(note))
-        .fold((u8::MAX, u8::MIN, 0.0_f32), |(lo, hi, w), (len, key, _)| {
-            (lo.min(key), hi.max(key), w.max(width(len)))
-        });
-    let Some(lp) = clip.loop_ticks().filter(|_| lo <= hi) else {
+    // The used pitches only, packed with no gaps for empty ones, so that nothing shifts while the playlist scrolls,
+    // and the widest note, in one pass.
+    let mut used: Vec<u8> = Vec::new();
+    let mut widest = 0.0_f32;
+    for (len, key, _) in clip.events.iter().filter_map(note) {
+        widest = widest.max(width(len));
+        if !used.contains(&key) {
+            used.push(key);
+        }
+    }
+    used.sort_unstable();
+    let row_count = used.len();
+    let Some(lp) = clip.loop_ticks().filter(|_| row_count > 0) else {
         return;
     };
+    if area.height() / row_count as f32 < 1.0 {
+        return;
+    }
+    let mut row_of = [usize::MAX; 256];
+    for (i, &key) in used.iter().enumerate() {
+        row_of[key as usize] = i;
+    }
     let seen = painter.clip_rect();
     // A note that starts before the view reaches into it by its width, at most a loop pass: it is cut at its pass's end.
     // A held note of a take outgrows the view as it records, and stays drawn while any of it shows (issue #26).
@@ -2782,12 +2887,12 @@ fn notes(
     let start = f64::from(clip.start_tick);
     let from = axis.tick(seen.left() - longest).max(start);
     let to = axis.tick(seen.right()).min(end_tick(clip)).ceil();
-    let p = area.height() / (f32::from(hi - lo) + 2.0);
+    let p = area.height() / (row_count as f32 + 1.0);
     let base = start - (clip.offset_beats * f64::from(PPQ)).rem_euclid(lp);
     let px_ticks = f64::from(px / axis.beat_w) * f64::from(PPQ);
-    // Per key, how far right its drawn notes reach. The plays come in time order, so a note that ends there too lies
+    // Per row, how far right its drawn notes reach. The plays come in time order, so a note that ends there too lies
     // within one already drawn: a dense clip zoomed out draws a few rects a row, not every note.
-    let mut drawn = vec![f32::NEG_INFINITY; usize::from(hi - lo) + 1];
+    let mut drawn = vec![f32::NEG_INFINITY; row_count];
     for (tick, event) in clip.plays_to_draw(from as u64, to.max(from) as u64, px_ticks) {
         let Some((len, key, velocity)) = note(event) else {
             continue;
@@ -2796,14 +2901,15 @@ fn notes(
         let end = base + (((tick - base) / lp).floor() + 1.0) * lp;
         let x = m.floor_px(axis.x(tick));
         let right = (x + width(len)).min(m.floor_px(axis.x(end)));
-        let reach = &mut drawn[usize::from(key - lo)];
+        let row = row_of[key as usize];
+        let reach = &mut drawn[row];
         if right <= *reach {
             continue;
         }
         *reach = right;
-        let y = m.floor_px(area.bottom() - t - (f32::from(key) - f32::from(lo) + 1.0) * p);
+        let y = m.floor_px(area.bottom() - NOTE_H - (row as f32 + 1.0) * p);
         painter.rect_filled(
-            Rect::from_x_y_ranges(x..=right, y..=y + t),
+            Rect::from_x_y_ranges(x..=right, y..=y + NOTE_H),
             0.0,
             ink(velocity),
         );
@@ -4830,7 +4936,7 @@ mod tests {
             panel.show(ctx, |ui| {
                 let painter = ui.painter().with_clip_rect(grid);
                 let channel = &song.channels[1];
-                paint_clip(&painter, &cx, channel, lane, clip, wave, look, b, axis);
+                paint_clip(&painter, &cx, channel, lane, clip, wave, look, b, axis, song.time_sig.bar_beats());
                 if look.current {
                     paint_outline(&painter, &cx, b, look.dimmed);
                 }

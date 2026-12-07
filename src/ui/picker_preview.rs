@@ -586,7 +586,7 @@ impl SampleStrip {
         let per_px = whole as f64 / width.max(1) as f64;
         let known = ((frames as f64 / per_px).ceil() as usize).min(width);
         let span = ((0.0, per_px), (x0, known));
-        painter.add(wave_mesh(&wave, all, &rows, span, 1.0 / m.ppp(), ink));
+        painter.add(wave_mesh(&wave, all, &rows, span, 1.0 / m.ppp(), ink, ink));
         if let Some(at) = self.position(now) {
             let x = wave_rect.left() + wave_rect.width() * (at / whole.max(1) as f64) as f32;
             crate::ui::timeline::playhead_line(&painter, wave_rect, x, cx);

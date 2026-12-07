@@ -234,8 +234,10 @@ pub fn column_span(lo: f32, hi: f32, centre: f32, scale: f32, px: f32) -> Rangef
 }
 
 /// Adds the waveform column at `x` to `mesh`: `px` wide over peaks `lo`…`hi` about `centre` at `scale`
-/// ([`column_span`]), in `ink`. Every waveform paints its columns as one such mesh of exact quads, never with
-/// `rect_filled`: egui draws a 1 px wide rect as a line segment, which shrinks a 1 px tall column (the law's "1 px
+/// ([`column_span`]), in `ink`, with a 1 pt feather to transparent at the envelope's edges (the top and
+/// bottom points fade out, the middle stays full). A column no taller than the feather draws as one solid
+/// quad. Every waveform paints its columns as one such mesh of exact quads, never with `rect_filled`:
+/// egui draws a 1 px wide rect as a line segment, which shrinks a 1 px tall column (the law's "1 px
 /// line") to nothing.
 pub fn add_column(
     mesh: &mut Mesh,
@@ -246,7 +248,57 @@ pub fn add_column(
     ink: Color32,
 ) {
     let y = column_span(lo, hi, centre, scale, px);
-    mesh.add_colored_rect(Rect::from_x_y_ranges(x..=x + px, y), ink);
+    if y.max - y.min <= 2.0 {
+        mesh.add_colored_rect(Rect::from_x_y_ranges(x..=x + px, y), ink);
+        return;
+    }
+    let (top, bottom) = (y.min, y.max);
+    gradient_quad(
+        mesh,
+        Rect::from_x_y_ranges(x..=x + px, top..=top + 1.0),
+        Color32::TRANSPARENT,
+        ink,
+    );
+    mesh.add_colored_rect(
+        Rect::from_x_y_ranges(x..=x + px, (top + 1.0)..=(bottom - 1.0)),
+        ink,
+    );
+    gradient_quad(
+        mesh,
+        Rect::from_x_y_ranges(x..=x + px, (bottom - 1.0)..=bottom),
+        ink,
+        Color32::TRANSPARENT,
+    );
+}
+
+/// A quad in `mesh` over `rect`, its top edge in `top` and its bottom edge in `bottom`: a vertical gradient
+/// between the two, in the winding [`Mesh::add_colored_rect`] uses.
+fn gradient_quad(mesh: &mut Mesh, rect: Rect, top: Color32, bottom: Color32) {
+    let base = mesh.vertices.len() as u32;
+    mesh.vertices.extend([
+        egui::epaint::Vertex {
+            pos: rect.left_top(),
+            uv: egui::epaint::WHITE_UV,
+            color: top,
+        },
+        egui::epaint::Vertex {
+            pos: rect.right_top(),
+            uv: egui::epaint::WHITE_UV,
+            color: top,
+        },
+        egui::epaint::Vertex {
+            pos: rect.right_bottom(),
+            uv: egui::epaint::WHITE_UV,
+            color: bottom,
+        },
+        egui::epaint::Vertex {
+            pos: rect.left_bottom(),
+            uv: egui::epaint::WHITE_UV,
+            color: bottom,
+        },
+    ]);
+    mesh.indices
+        .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
 /// The quads of the untextured meshes in `shapes` (a waveform's columns, [`add_column`]), with their colours, in
@@ -265,11 +317,16 @@ pub(crate) fn mesh_quads<'a>(
         .collect()
 }
 
-/// Each channel's centre and scale in `area`: mono centred at h/2; stereo halves at h/4 and 3h/4, at h/4.
+/// Each channel's centre and scale in `area`: mono centred at h/2; stereo in two lanes (h − 2)/2 tall with a 2 pt
+/// gap between them, each at its lane's scale.
 pub fn wave_rows(area: Rect, stereo: bool) -> Vec<(f32, f32)> {
     let (top, h) = (area.top(), area.height());
     if stereo {
-        vec![(top + h / 4.0, h / 4.0), (top + 3.0 * h / 4.0, h / 4.0)]
+        let lane = (h - 2.0) / 2.0;
+        vec![
+            (top + lane / 2.0, lane / 2.0),
+            (top + lane + 2.0 + lane / 2.0, lane / 2.0),
+        ]
     } else {
         vec![(top + h / 2.0, h / 2.0)]
     }
