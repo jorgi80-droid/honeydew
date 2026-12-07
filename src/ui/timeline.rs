@@ -6,7 +6,7 @@
 //! 3. the range, if any ([`RangeSelect`]);
 //! 4. `menuFill` ticks q wide standing on the baseline, spaced by the mark law ([`next`], [`spacings`], [`marks`]):
 //!    0.85 of the height above the baseline for the labelled (top-level) marks, 0.35 for mid marks, 0.25 for fine ones;
-//! 5. on each top-level mark the 1-based bar number in 8 pt `text` at α 0.8, left-aligned 0.15 U right of the bar line,
+//! 5. on each top-level mark the 1-based bar number in 16 pt `text` at α 0.8, left-aligned 0.15 U right of the bar line,
 //!    its top 0.15·(h − 2q) below the ruler top; none for a bar line left of the marks' left edge (the playlist's
 //!    header column is not part of it). A beat's mark reads `bar.beat`, a step's `bar.beat.step` ([`label`]);
 //! 6. the scroll thumb while the view shows less than the content ([`scroll_thumb`]): display only.
@@ -249,7 +249,7 @@ fn ruler_marks(
     );
     let baseline = baseline_top(rect, m);
     let tall = baseline - rect.top();
-    let font = m.font_id(FontSize::Pt8);
+    let font = m.font_id(FontSize::Pt16);
     let label_top = rect.top() + LABEL_Y * (rect.height() - 2.0 * q);
     for (j, level) in self::marks(from, to, s, n) {
         let x = x0 + j as f32 * step_w;
@@ -576,7 +576,7 @@ impl RangeSelect {
             let center = pos2(x(edge), at.strip.bottom() + d / 2.0);
             let button =
                 filled_circle_button(ui, id.with("plus"), center, d, c.menu_fill.to_color32());
-            let font = m.font_id(FontSize::Pt12);
+            let font = m.font_id(FontSize::Pt16);
             ui.painter().text(
                 center,
                 Align2::CENTER_CENTER,

@@ -2435,13 +2435,13 @@ pub(crate) fn ink_on(body: Rgba, theme: &Theme) -> Rgba {
 
 /// Honeydew change (#187): over an audio clip whose stretch still renders, in its clip box `b` at `t` seconds, the
 /// pickers' loading pulse ([`crate::ui::picker_preview::pulse`]): `text` at that α, and `LOADING...` in `menuFill`,
-/// 8 pt.
+/// 16 pt.
 fn paint_rendering(painter: &Painter, cx: &UiCtx, b: Rect, t: f64) {
     use crate::ui::picker_preview::{LOADING, pulse};
     let (c, m) = (&cx.theme.colors, cx.m);
     let body = painter.with_clip_rect(painter.clip_rect().intersect(b));
     body.rect_filled(b, m.u(CORNER), c.text.to_color32().gamma_multiply(pulse(t)));
-    let font = m.font_id(FontSize::Pt8);
+    let font = m.font_id(FontSize::Pt16);
     body.text(
         b.center(),
         Align2::CENTER_CENTER,
