@@ -192,10 +192,14 @@ pub(crate) const CORNER: f32 = 0.0625;
 const NAME_TOP_H: f32 = 16.0;
 /// The size of a muted clip's mark, in points (Suhina's paint_clip MUTE_MARK).
 const MUTE_MARK: f32 = 9.0;
-/// A MIDI note block's height, in points: FLM (Camila's choice 2026-12-07, reversing the neutral-body
-/// Suhina shape) draws its notes as tall dark blocks, 10–11 px on a 231 px clip — about 5 % of the
-/// clip's height. A Find X8 row is 53.33 pt, so 5 % is ≈ 2.7 pt; fixed, never scaled with U.
-const NOTE_H: f32 = 2.7;
+/// A MIDI note block's height, in points, for a clip `clip_h` points tall: FLM draws its notes
+/// as tall dark blocks, 10–11 px on a 231 px clip — about 4 % of the clip's height (measured
+/// 2026-12-07 from Camila's FLM reference; the Arrangement mock 1.39 uses the same 4 %, so the
+/// app and the mock agree). At least 2.0 pt (Suhina's clip.rs note height), so a short clip
+/// still reads. Callers pass the clip's full box height, not the content area's.
+fn note_h(clip_h: f32) -> f32 {
+    (0.04 * clip_h).max(2.0)
+}
 /// A note row shorter than this, in points, is too crowded to read: [`notes`] draws no notes at all.
 const NOTE_MIN_ROW_H: f32 = 3.0;
 /// A clip under this height, in points, shows its name alone — no notes, waveform, seams or other
@@ -2377,7 +2381,7 @@ struct Look {
 ///    on, with a shallow notch cut into the top edge where a pass is at least 64 pt wide, and the
 ///    miniature of the notes ([`notes`]), automation ([`automation`]) or sample (`wave`,
 ///    [`waveform`]) in the content rect below the name, flat, every repeat alike. Notes are
-///    2.7 pt dark blocks ([`NOTE_INK`], (31, 11, 14)); the waveform is a solid shape in the dark
+///    [`note_h`] dark blocks ([`NOTE_INK`], (31, 11, 14)) — 4 % of the clip's height; the waveform is a solid shape in the dark
 ///    [`WAVE_INK`] ((22, 53, 56)), peaks at 55 % with the RMS band at full strength, with a 1 pt
 ///    centre line per stereo lane. A muted clip's content steps 60 % toward the body. A loop
 ///    narrower than a pixel draws no repeats, a clip under 36 pt tall shows its name alone, and a
@@ -2544,7 +2548,7 @@ fn paint_clip(
                 // Notes in the content ink (FLM): the dark [`NOTE_INK`], flat, whatever the
                 // velocity — Honeydew grades velocity only for ARA notes, which it has none of.
                 let note_fill = |_velocity: u8| content_ink.to_color32();
-                notes(&painter, clip, steps, area, axis, note_fill, m);
+                notes(&painter, clip, steps, area, b.height(), axis, note_fill, m);
                 automation(&painter, clip, area, axis, content_ink.to_color32(), m);
                 if let Some(wave) = wave {
                     waveform(&painter, clip, wave, area, axis, wave_ink, m);
@@ -2744,7 +2748,7 @@ fn paint_live(
     let steps = lane.kind == LaneKind::Drums && lane.grid == DrumGrid::Steps;
     let ink = channel_color(channel.hue, cx.theme).to_color32();
     let body = painter.with_clip_rect(painter.clip_rect().intersect(b));
-    notes(&body, clip, steps, area, axis, |_| ink, m);
+    notes(&body, clip, steps, area, b.height(), axis, |_| ink, m);
 }
 
 /// A clip's name (DESc@28): an automation lane's custom label, else its auto name (`<Param> : <Module>`, `Level`); an
@@ -2932,17 +2936,18 @@ pub(crate) fn sample(stops: &[Rgba; 3], t: f32) -> Rgba {
 }
 
 /// The notes (or drum hits, keyed by pad) the clip plays where the painter's clip rect reaches, every loop pass, as
-/// blocks [`NOTE_H`] tall (FLM: tall dark blocks, ~5 % of the clip's height) in `area`: the used pitches only, packed with no gaps for empty ones, the lowest at
+/// blocks [`note_h(clip_h)`] tall (FLM: tall dark blocks, ~4 % of the clip's height) in `area`: the used pitches only, packed with no gaps for empty ones, the lowest at
 /// the bottom, a key's block centred on its pitch row (the row's centre is
-/// (row + 0.5) / rows down the area, the block spanning NOTE_H / 2 either side of it), from the note's start,
+/// (row + 0.5) / rows down the area, the block spanning note_h / 2 either side of it), from the note's start,
 /// (its length·beat width − 1) pt wide, at least 1 pt (in a step-sequencer drum lane, `steps`, max(2t, a quarter
 /// beat)) and cut at its repeat's end, in the `ink` of its velocity. Too crowded to read (the area's height over the
-/// row count under [`NOTE_MIN_ROW_H`], so the [`NOTE_H`] blocks would crowd), no notes draw at all.
+/// row count under [`NOTE_MIN_ROW_H`], so the note blocks would crowd), no notes draw at all.
 fn notes(
     painter: &Painter,
     clip: &Clip,
     steps: bool,
     area: Rect,
+    clip_h: f32,
     axis: TimeAxis,
     ink: impl Fn(u8) -> Color32,
     m: &Metrics,
@@ -2982,9 +2987,11 @@ fn notes(
     let Some(lp) = clip.loop_ticks().filter(|_| row_count > 0) else {
         return;
     };
-    if area.height() / row_count as f32 < NOTE_MIN_ROW_H {
+    if area.height() / (row_count as f32) < NOTE_MIN_ROW_H {
         return;
     }
+    // FLM: the blocks are 4 % of the clip's height (see [`note_h`]).
+    let note_h = note_h(clip_h);
     let mut row_of = [usize::MAX; 256];
     for (i, &key) in used.iter().enumerate() {
         row_of[key as usize] = i;
@@ -3016,12 +3023,12 @@ fn notes(
         }
         *reach = right;
         // FLM: a note is centred on its pitch row — the row's centre is
-        // (row + 0.5) / rows down the area, and the block spans NOTE_H / 2 either side of it.
+        // (row + 0.5) / rows down the area, and the block spans note_h / 2 either side of it.
         let y = m.floor_px(
-            area.bottom() - (row as f32 + 0.5) / row_count as f32 * area.height() - NOTE_H / 2.0,
+            area.bottom() - (row as f32 + 0.5) / row_count as f32 * area.height() - note_h / 2.0,
         );
         painter.rect_filled(
-            Rect::from_x_y_ranges(x..=right, y..=y + NOTE_H),
+            Rect::from_x_y_ranges(x..=right, y..=y + note_h),
             0.0,
             ink(velocity),
         );
@@ -5335,12 +5342,13 @@ mod tests {
         // FLM: the body is the track colour itself, full and opaque — no neutral body, no 2 pt
         // strip across the top, no name bar, no leading edge. The body is the first fill.
         assert_eq!(fills[0], (b, color.to_color32()));
-        // Past the body, every fill is a note below the name (16 pt): 2.7 pt dark blocks.
+        // Past the body, every fill is a note below the name (16 pt): dark blocks 4 % of the
+        // 60 pt test clip's height (2.4 pt).
         assert!(fills.len() > 1);
         assert!(
             fills[1..]
                 .iter()
-                .all(|(r, _)| r.top() >= b.top() + NAME_TOP_H && r.height() == NOTE_H),
+                .all(|(r, _)| r.top() >= b.top() + NAME_TOP_H && r.height() == note_h(b.height())),
             "{fills:?}"
         );
         // The name is in the body's readable ink, near-black on the saturated body.
@@ -5489,11 +5497,12 @@ mod tests {
     }
 
     #[test]
-    fn a_notes_block_is_2_7_pt_tall_dark_at_its_key_over_the_span_minus_1_from_its_start_cut_at_its_repeats_end()
+    fn a_notes_block_is_2_4_pt_tall_dark_at_its_key_over_the_span_minus_1_from_its_start_cut_at_its_repeats_end()
     {
-        // Keys 60, 62, 64 in the 41 px content area (117 ..= 158): the rows are 41 / 3, y = ⌊158 −
-        // (row + 0.5)·41 / 3 − 1.35⌋. Widths: half a beat (15 px), a tick (1 px at least), and two beats
-        // from beat 3, cut at the loop's end (beat 4). The blocks are the dark FLM note ink.
+        // Keys 60, 62, 64 in the 41 px content area (117 ..= 158) of the 60 pt test clip: the rows are 41 / 3,
+        // y = ⌊158 − (row + 0.5)·41 / 3 − 1.2⌋ (the 2.4 pt block is 4 % of the 60 pt clip). Widths: half a beat
+        // (15 px), a tick (1 px at least), and two beats from beat 3, cut at the loop's end (beat 4). The blocks
+        // are the dark FLM note ink.
         let mut lane = Lane::new(LaneKind::Notes);
         let clip = lane.add_clip(0, 4.0);
         clip.visible_len_beats = 8.0;
@@ -5508,7 +5517,7 @@ mod tests {
         clip.events = vec![note(0, 0.5, 60), note(128, 0.001, 64), note(384, 2.0, 62)];
         let bars = |x: f32| {
             [(0.0, 15.0, 149.0), (32.0, 1.0, 122.0), (96.0, 32.0, 136.0)]
-                .map(|(dx, w, y)| Rect::from_min_size(pos2(x + dx, y), vec2(w, NOTE_H)))
+                .map(|(dx, w, y)| Rect::from_min_size(pos2(x + dx, y), vec2(w, note_h(60.0))))
         };
         let want = [bars(100.0), bars(228.0)].concat();
         let got: Vec<Rect> = painted(&lane).0[1..].iter().map(|f| f.0).collect();
@@ -5525,8 +5534,9 @@ mod tests {
 
     #[test]
     fn a_step_lanes_hits_are_2t_or_a_quarter_beat_wide_keyed_by_pad_and_a_free_grids_by_length() {
-        // Pads 0 and 2: the rows are 41 / 2, y = ⌊158 − (pad-row + 0.5)·41 / 2 − 1.35⌋. A step lane draws max(2t, ¼ beat): 8 px at 32 points
-        // a beat, 4 px (2t) at 8. Only the drum blocks are NOTE_H tall (the body is the full track colour).
+        // Pads 0 and 2: the rows are 41 / 2, y = ⌊158 − (pad-row + 0.5)·41 / 2 − 1.2⌋ (the 2.4 pt block is 4 % of
+        // the 60 pt test clip). A step lane draws max(2t, ¼ beat): 8 px at 32 points
+        // a beat, 4 px (2t) at 8. Only the drum blocks are note_h tall (the body is the full track colour).
         let mut lane = Lane::new(LaneKind::Drums);
         let clip = lane.add_clip(0, 4.0);
         let hit = |pos, pad| Event::Drum {
@@ -5549,7 +5559,7 @@ mod tests {
             (shapes.into_iter())
                 .filter_map(|s| match s {
                     egui::Shape::Rect(r)
-                        if r.rect.height() == NOTE_H && b.contains_rect(r.rect) =>
+                        if r.rect.height() == note_h(b.height()) && b.contains_rect(r.rect) =>
                     {
                         Some(r.rect)
                     }
@@ -5557,21 +5567,21 @@ mod tests {
                 })
                 .collect()
         };
-        let bar = |x: f32, y: f32, w: f32| Rect::from_min_size(pos2(x, y), vec2(w, NOTE_H));
+        let bar = |x: f32, y: f32, w: f32| Rect::from_min_size(pos2(x, y), vec2(w, note_h(60.0)));
         assert_eq!(lane.grid, DrumGrid::Steps);
         assert_eq!(
             bars(&lane, 32.0),
-            [bar(100.0, 146.0, 8.0), bar(132.0, 125.0, 8.0)]
+            [bar(100.0, 146.0, 8.0), bar(132.0, 126.0, 8.0)]
         );
         assert_eq!(
             bars(&lane, 8.0),
-            [bar(100.0, 146.0, 4.0), bar(108.0, 125.0, 4.0)]
+            [bar(100.0, 146.0, 4.0), bar(108.0, 126.0, 4.0)]
         );
         // A free-grid lane: its length, at least 1 px.
         lane.grid = DrumGrid::Notes;
         assert_eq!(
             bars(&lane, 32.0),
-            [bar(100.0, 146.0, 1.0), bar(132.0, 125.0, 1.0)]
+            [bar(100.0, 146.0, 1.0), bar(132.0, 126.0, 1.0)]
         );
     }
 
@@ -5592,7 +5602,7 @@ mod tests {
         let out = egui::Context::default().run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let painter = ui.painter().with_clip_rect(view);
-                notes(&painter, clip, false, area, axis, |_| Color32::RED, &m);
+                notes(&painter, clip, false, area, area.height(), axis, |_| Color32::RED, &m);
             });
         });
         let xs: Vec<f32> = (out.shapes.iter())
@@ -5618,7 +5628,7 @@ mod tests {
             let out = egui::Context::default().run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let painter = ui.painter().with_clip_rect(view);
-                    notes(&painter, &clip, false, area, axis, |_| Color32::RED, &m);
+                    notes(&painter, &clip, false, area, area.height(), axis, |_| Color32::RED, &m);
                 });
             });
             let fills = (out.shapes.iter())
