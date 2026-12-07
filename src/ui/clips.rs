@@ -2538,25 +2538,23 @@ pub(crate) fn ink_on(body: Rgba, theme: &Theme) -> Rgba {
 /// A clip's colours on `theme` ([`paint_clip`]'s law): the body, the name bar's own body, and each one's readable
 /// ink. The own body is the channel colour at 82 % over `moduleFill`, grey while muted (a muted clip's body is the
 /// base sheet's muted grey: #A9A6A0, or #BDBAB4 while selected — not `menu_fill`, a dark surface that makes a muted
-/// clip read as a hole instead of a grey clip); a selected clip's body is the selection fill instead
-/// (`selection_background`, #DBDAFF on theme 9), while its name bar keeps the own body.
+/// clip read as a hole instead of a grey clip). A selected clip keeps its own channel colour, lifted to 94%
+/// (Own mode): Suhina's default Theme mode fills a selected body with the lavender selection fill
+/// (`selection_background`, #DBDAFF on theme 9) instead, but Camila prefers the bright channel colour, so
+/// Honeydew keeps Own mode here. The name bar is a hair off this same body.
 fn clip_colours(channel: &Channel, look: Look, theme: &Theme) -> (Rgba, Rgba, Rgba, Rgba) {
     let color = channel_color(channel.hue, theme);
-    let own_body = if look.dimmed {
+    let body = if look.dimmed {
         if look.current {
             MUTED_BODY_SELECTED
         } else {
             MUTED_BODY
         }
     } else {
-        mix(theme.colors.module_fill, color, 0.82)
+        let strength = if look.current { 0.94 } else { 0.82 };
+        mix(theme.colors.module_fill, color, strength)
     };
-    let body = if look.current && !look.dimmed {
-        theme.colors.selection_background
-    } else {
-        own_body
-    };
-    (body, own_body, ink_on(body, theme), ink_on(own_body, theme))
+    (body, body, ink_on(body, theme), ink_on(body, theme))
 }
 
 /// Honeydew change (#187): over an audio clip whose stretch still renders, in its clip box `b` at `t` seconds, the
