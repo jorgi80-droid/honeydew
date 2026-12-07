@@ -236,7 +236,7 @@ fn highlight(row: Rect, x: f32, edge: Color32, peak: Color32) -> Shape {
 ///   channel's rows, after it in the lower half; within half a row below the last row, after the last channel;
 /// - `None` anywhere else.
 ///
-/// The tick is `pos.x` on `axis` rounded to the grid `unit`, and 0 left of the grid (`grid_left`: the header column).
+/// The tick is `pos.x` on `axis` rounded to the grid `unit`, and 0 left of the grid (`grid_left`: the grid's left edge).
 /// The new channel's index is that of the first channel below the line, the master never: the master, shown where
 /// [`Song::master_below`] puts it, stays below the channel it follows.
 pub fn place(

@@ -1531,8 +1531,8 @@ fn while_playing_the_playlists_and_the_rolls_play_boxes_fade_out_and_only_their_
     rig.rec.0.borrow_mut().tick = 300;
     rig.frame(vec![]);
     let settle = |rig: &mut Rig| (0..40).for_each(|_| rig.frame(vec![]));
-    // The playlist: a beat is 1.2 U from the grid's left edge.
-    let x = r3(1.5 * U + 2.0 + 300.0 / 128.0 * 1.2 * U);
+    // The playlist: a beat is 1.2 U from the grid's left edge (the track area's left edge now).
+    let x = r3(300.0 / 128.0 * 1.2 * U);
     assert_eq!(playlist_playhead(&rig), (Some((x, 255)), true));
     rig.click(PLAY);
     rig.frame(vec![]);
@@ -1577,8 +1577,9 @@ fn the_playlists_playhead_shows_only_over_the_grid_and_fades_in_there() {
     let mut rig = Rig::with_synth();
     // Room to scroll: the timeline scrolls until the last clip's end reaches the grid's left edge.
     rig.app.song.channels[1].lanes[0].add_clip(0, 64.0);
-    // The grid starts t = 2 points right of the 1.5 U headers; a beat is 1.2 U (128 ticks) at the default zoom.
-    let (grid_left, beat) = (1.5 * U + 2.0, 1.2 * U);
+    // The grid starts at the track area's left edge (the headers stand on its right); a beat is 1.2 U
+    // (128 ticks) at the default zoom.
+    let (grid_left, beat) = (0.0, 1.2 * U);
     let at = |rig: &mut Rig, tick: u64, scroll: f64| {
         rig.rec.0.borrow_mut().tick = tick;
         rig.app.main_screen.scroll_x = scroll;
@@ -1603,7 +1604,7 @@ fn the_playlists_playhead_shows_only_over_the_grid_and_fades_in_there() {
         (shown(grid_left + 29.0 * beat), true)
     );
     assert_eq!(at(&mut rig, 4 * 128, 4.0), (shown(grid_left), true));
-    // Past the right edge, or scrolled off left over the headers: no line and no disc, which tracks the live playhead
+    // Past the right edge, or scrolled off the grid's left edge: no line and no disc, which tracks the live playhead
     // and is not drawn off the ruler; it fades out meanwhile (`timeline::PlayheadKnob`).
     assert_eq!(at(&mut rig, 30 * 128, 0.0), (None, false));
     assert_eq!(at(&mut rig, 3 * 128, 4.0), (None, false));

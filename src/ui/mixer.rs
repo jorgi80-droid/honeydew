@@ -459,7 +459,8 @@ pub fn unsolo_all(song: &mut Song) -> Vec<usize> {
 pub fn unsolo_button(ui: &mut Ui, cx: &UiCtx, id: Id, rect: Rect, enabled: bool) -> bool {
     let c = &cx.theme.colors;
     let b = Button {
-        font: FontSize::Pt8,
+        // One size for all header text (Camila): 12 pt.
+        font: FontSize::Pt12,
         fill_off: c.module_fill.to_color32(),
         disabled: !enabled,
         ..Button::new(id, rect, "Unsolo All", false, c)

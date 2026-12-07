@@ -549,13 +549,13 @@ fn controls_and_labels_show_only_at_c_1() {
     assert!(rig.circles().is_empty(), "no slider thumbs");
     let rig = Rig::new(true);
     let texts: Vec<String> = rig.texts().into_iter().map(|t| t.0).collect();
-    // Master: no `Solo`. The synth, the drums: `Solo` each.
-    assert_eq!(texts.iter().filter(|t| *t == "Solo").count(), 2);
+    // Master: no `Solo`. The synth, the drums: an "S" each.
+    assert_eq!(texts.iter().filter(|t| *t == "S").count(), 2);
     assert!(texts.contains(&"MASTER".to_owned()));
 }
 
 #[test]
-fn the_name_is_14_pt_left_after_its_type_icon_in_the_ink_that_reads_on_the_header_fill() {
+fn the_name_is_12_pt_left_after_its_type_icon_in_the_ink_that_reads_on_the_header_fill() {
     let mut rig = Rig::new(true);
     rig.song.channels[2].name = String::new();
     rig.song.add_channel(ChannelKind::EffectTrack);
@@ -563,7 +563,7 @@ fn the_name_is_14_pt_left_after_its_type_icon_in_the_ink_that_reads_on_the_heade
     rig.frame(vec![]);
     let texts = rig.texts();
     let find = |label: &str| texts.iter().find(|t| t.0 == label).cloned().expect(label);
-    // 14 pt at U = 32: floor(32·14/16) = 28 px. The name's ink reads on the tinted header fill.
+    // 12 pt at U = 32: floor(32·12/16) = 24 px. The name's ink reads on the tinted header fill.
     let theme = theme_by_id(0);
     let name_ink = |channel: usize, current: bool| {
         let fill = if current {
@@ -584,13 +584,13 @@ fn the_name_is_14_pt_left_after_its_type_icon_in_the_ink_that_reads_on_the_heade
     // Left-aligned after the 16 pt type icon and a 3 pt gap: the name leaf starts at 38, so the text starts
     // at 57. Its centre is the first line's centre.
     let (_, color, size, rect) = find("MiniSynth");
-    assert_eq!((color, size), (name_ink(1, true), 28.0));
+    assert_eq!((color, size), (name_ink(1, true), 24.0));
     assert!((rect.left() - 57.0).abs() < 1.0, "{rect:?}");
     assert!((rect.center().y - (ROW_H + 16.5)).abs() < 1.0, "{rect:?}");
     assert_eq!(find("MASTER").1, name_ink(0, false));
     assert_eq!(find("CHANNEL").1, name_ink(2, false));
     find("AUX");
-    // A sub-track row shows its track's name, 8 pt, right and top, as before.
+    // A sub-track row shows its track's name, 12 pt, right and top, as before.
     let label = rig.song.channels[1].lanes[1].label.clone();
     assert!(!label.is_empty());
     assert_eq!(find(&label).3.top(), 2.0 * ROW_H + T);
@@ -647,9 +647,9 @@ fn mute_is_the_track_number_button_in_control_selected_while_on_and_a_tap_toggle
         colors().background.to_color32(),
     );
     // Mute 0, audible: a `controlSelected` button, the track's number in the dark background colour;
-    // 8 pt (16 px). The button is its leaf: 30 pt wide, on the second line.
+    // 12 pt (24 px). The button is its leaf: 30 pt wide, on the second line.
     assert_eq!(mute.width(), TRACK_ON_W);
-    assert_eq!(look(&rig), (control_selected, background, 16.0));
+    assert_eq!(look(&rig), (control_selected, background, 24.0));
     rig.tap(mute.center());
     let target = AutomationTarget {
         instance_id: 0,
@@ -660,7 +660,7 @@ fn mute_is_the_track_number_button_in_control_selected_while_on_and_a_tap_toggle
     // Off the button (a hovered one is lit): a `controlFill` button, the number dimmed toward the background.
     rig.frame(vec![Event::PointerMoved(pos2(1000.0, 500.0))]);
     let dim = mix(colors().text, colors().background, 0.5).to_color32();
-    assert_eq!(look(&rig), (control_fill, dim, 16.0));
+    assert_eq!(look(&rig), (control_fill, dim, 24.0));
     // The touch goes to the app's recent control.
     assert_eq!(rig.touch.map(|t| (t.0, t.1.target)), Some((1, target)));
 }
@@ -681,18 +681,18 @@ fn solo_is_a_rect_button_with_the_accent_fill_while_on_and_a_tap_toggles_param_3
             .map(|(_, f)| f)
             .unwrap();
         let label = (rig.texts().into_iter())
-            .find(|t| t.0 == "Solo" && solo.contains(t.3.center()))
+            .find(|t| t.0 == "S" && solo.contains(t.3.center()))
             .unwrap();
         (fill, label.1, label.2)
     };
-    // Off: a `controlFill` button, the label in the secondary text; 8 pt (16 px). The button is its leaf.
+    // Off: a `controlFill` button, the label in the secondary text; 12 pt (24 px). The button is its leaf.
     assert_eq!(solo.width(), BTN_W);
-    assert_eq!(look(&rig), (control_fill, text_secondary, 16.0));
+    assert_eq!(look(&rig), (control_fill, text_secondary, 24.0));
     rig.tap(solo.center());
     assert_eq!(rig.song.channels[1].params.0[3], 1.0);
     // Off the button (a hovered one is lit): the accent fill, the label in the accent's text colour.
     rig.frame(vec![Event::PointerMoved(pos2(1000.0, 500.0))]);
-    assert_eq!(look(&rig), (accent, on_accent, 16.0));
+    assert_eq!(look(&rig), (accent, on_accent, 24.0));
     // Not exclusive: the drums' Solo goes on too, the synth's stays.
     rig.tap(part(RowKind::Primary, 4, SOLO, row_flags(&rig, 4)).center());
     assert_eq!(
@@ -744,7 +744,7 @@ fn cue_is_a_headphone_button_in_control_selected_while_on_and_a_tap_toggles_it()
 }
 
 #[test]
-fn the_fold_triangle_points_down_for_an_open_group_right_for_a_leaf_and_left_when_folded() {
+fn the_fold_triangle_points_down_for_an_open_group_and_right_for_a_leaf_or_a_folded_group() {
     let mut rig = Rig::new(true);
     // The tip is the triangle's point nearest its slot's centre.
     let tip = |rig: &Rig, row: usize| {
@@ -769,11 +769,11 @@ fn the_fold_triangle_points_down_for_an_open_group_right_for_a_leaf_and_left_whe
     assert_eq!(tip(&rig, 1), slot1.center() + vec2(0.0, 2.0));
     let slot4 = part(RowKind::Primary, 4, FOLD, row_flags(&rig, 4));
     assert_eq!(tip(&rig, 4), slot4.center() + vec2(2.0, 0.0));
-    // Zip the synth's lanes: a folded group, with the headers on the left, points left.
+    // Zip the synth's lanes: a folded group, with the headers on the right, points right.
     rig.song.channels[1].zipped = true;
     rig.frame(vec![]);
     let slot1 = part(RowKind::Primary, 1, FOLD, row_flags(&rig, 1));
-    assert_eq!(tip(&rig, 1), slot1.center() + vec2(-2.0, 0.0));
+    assert_eq!(tip(&rig, 1), slot1.center() + vec2(2.0, 0.0));
 }
 
 #[test]

@@ -2342,22 +2342,9 @@ fn paint_clip(
         ),
     };
     if name.width() > 0.0 {
-        // Suhina's clip name is 12 pt (`theme::TEXT`), shrunk only by the room it has: the bar less 2 pt,
-        // or the clip less 2 pt where there is no bar, never below 6 pt.
-        let room = match bar_h {
-            Some(bar_h) => bar_h - 2.0,
-            None => b.height() - 2.0,
-        }
-        .max(6.0);
-        let font = m.font_id(if room >= 12.0 {
-            FontSize::Pt12
-        } else if room >= 10.0 {
-            FontSize::Pt10
-        } else if room >= 8.0 {
-            FontSize::Pt8
-        } else {
-            FontSize::Pt6
-        });
+        // One size for all text (Camila): the clip name is always 12 pt, truncated with an
+        // ellipsis where it does not fit, never shrunk to fit.
+        let font = m.font_id(FontSize::Pt12);
         let label = clip_name(channel, lane, clip);
         truncated(
             &body,

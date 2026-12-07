@@ -208,7 +208,7 @@ fn level_or_pan_face(
     } else {
         colors.control_selected.to_color32()
     };
-    let font = m.font_id(FontSize::Pt8);
+    let font = m.font_id(FontSize::Pt12);
     if primary_down_on(ui, response) || hovered(ui, response) {
         painter.rect_filled(
             field.expand(HALO_PX / m.ppp()),

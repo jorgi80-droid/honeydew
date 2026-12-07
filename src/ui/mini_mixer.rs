@@ -415,15 +415,14 @@ fn header_geom(height: f32) -> (f32, f32, f32, f32) {
     (header_row, field, pad_y, gap)
 }
 
-/// Which way the fold triangle points: down while the track's sub-content shows, right for a leaf
-/// (it has nothing to unfold), left for a folded group — Honeydew's headers stand on the left, so a
-/// folded group points into its header (Suhina's `fold`, `header.rs`, `direction = -1` for a group
-/// with the headers left).
+/// Which way the fold triangle points: down while the track's sub-content shows, right otherwise —
+/// a leaf (it has nothing to unfold) and a folded group both. The headers stand on the right, so a
+/// folded group points into its header (Suhina's `fold`, `header.rs`, `direction = +1` for a group
+/// with the headers right).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FoldDir {
     Down,
     Right,
-    Left,
 }
 
 /// Suhina's headphone glyph (`headphones`): the band an arc over the top, a cup at each of its ends.
@@ -460,11 +459,6 @@ fn fold_triangle(rect: Rect, dir: FoldDir) -> Vec<Pos2> {
             pos2(center.x - tall / 2.0, center.y - wide / 2.0),
             pos2(center.x - tall / 2.0, center.y + wide / 2.0),
             pos2(center.x + tall / 2.0, center.y),
-        ],
-        FoldDir::Left => vec![
-            pos2(center.x + tall / 2.0, center.y - wide / 2.0),
-            pos2(center.x + tall / 2.0, center.y + wide / 2.0),
-            pos2(center.x - tall / 2.0, center.y),
         ],
     }
 }
@@ -671,7 +665,7 @@ pub fn show(
                 label,
                 Align2::RIGHT_CENTER,
                 name,
-                m.font_id(FontSize::Pt8),
+                m.font_id(FontSize::Pt12),
                 name_ink,
                 5,
             );
@@ -679,28 +673,26 @@ pub fn show(
             continue;
         }
         if kind == RowKind::Sub {
-            // A sub-track row's name, as before: 8 pt, right and top, in the header fill's ink.
+            // A sub-track row's name, as before: right and top, in the header fill's ink, at the one 12 pt size.
             let label = rect.shrink2(vec2(m.u(LABEL_INSET), m.t()));
             widgets::truncated(
                 &painter,
                 label,
                 Align2::RIGHT_TOP,
                 name,
-                m.font_id(FontSize::Pt8),
+                m.font_id(FontSize::Pt12),
                 name_ink,
                 5,
             );
             sub_slider(&mut ui, cx, song, row, &placed, ink, &mut out);
             continue;
         }
-        // The fold triangle in its slot: down while the track's sub-content shows, right for a leaf,
-        // left for a folded group (the headers stand on the left). A leaf is always right, even on a
-        // tall row — Suhina's screenshot shows its leaf tracks that way.
+        // The fold triangle in its slot: down while the track's sub-content shows, right otherwise — a
+        // leaf is always right, even on a tall row, and a folded group points right too, into its header
+        // on the right (Suhina's screenshot shows its leaf tracks that way).
         if let Some(&(_, fold)) = placed.iter().find(|p| p.0 == FOLD) {
             let dir = if group && !zipped {
                 FoldDir::Down
-            } else if group {
-                FoldDir::Left
             } else {
                 FoldDir::Right
             };
@@ -710,11 +702,9 @@ pub fn show(
         }
         // The name: the track-type icon, then the name left-aligned in the ink that reads on the fill.
         if let Some(&(_, name_rect)) = placed.iter().find(|p| p.0 == HEADER) {
-            let font = if rect.height() >= 60.0 {
-                FontSize::Pt14
-            } else {
-                FontSize::Pt12
-            };
+            // One size for all header text (Camila): 12 pt, the name included, truncated where
+            // it does not fit rather than shrunk.
+            let font = FontSize::Pt12;
             let icon_rect = Rect::from_min_size(
                 pos2(name_rect.left(), name_rect.center().y - 8.0),
                 vec2(16.0, 16.0),
@@ -862,7 +852,7 @@ fn strip(
                 let number = (channel + 1).to_string();
                 let menu = ParamMenu::bound(links::has(&linked, 0, MUTE as i32));
                 let b = Button {
-                    font: FontSize::Pt8,
+                    font: FontSize::Pt12,
                     fill_on: c.control_selected.to_color32(),
                     fill_off: c.control_fill.to_color32(),
                     text_on: c.background.to_color32(),
@@ -895,13 +885,13 @@ fn strip(
                 let on = toggle_on(params[3]);
                 let menu = ParamMenu::bound(links::has(&linked, 0, SOLO as i32));
                 let b = Button {
-                    font: FontSize::Pt8,
+                    font: FontSize::Pt12,
                     fill_on: c.accent.to_color32(),
                     fill_off: c.control_fill.to_color32(),
                     text_on: c.text_on_accent.to_color32(),
                     text_off: Some(c.text_secondary.to_color32()),
                     menu,
-                    ..Button::new(id, r, "Solo", false, c)
+                    ..Button::new(id, r, "S", false, c)
                 };
                 if widgets::button(ui, cx, &b, on).clicked() {
                     params[3] = if on { 0.0 } else { 1.0 };
@@ -1072,7 +1062,7 @@ fn strip(
                     r.center(),
                     Align2::CENTER_CENTER,
                     if on { "On" } else { "Off" },
-                    m.font_id(FontSize::Pt8),
+                    m.font_id(FontSize::Pt12),
                     text_ink.to_color32(),
                 );
                 if response.clicked() {
@@ -1170,7 +1160,7 @@ fn send_tile(
         painter.rect_filled(fill, 1.0, mix(quiet, pointer, 0.4).to_color32());
     }
     let text = rect.translate(vec2(0.0, -1.0));
-    let font = m.font_id(FontSize::Pt8);
+    let font = m.font_id(FontSize::Pt12);
     painter.text(
         text.left_center(),
         Align2::LEFT_CENTER,
