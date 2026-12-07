@@ -2300,9 +2300,11 @@ fn paint_clip(
             mix(body_color, line_ink, 0.4).to_color32(),
         );
     }
-    // The leading edge, over the name bar's left end: the raw channel colour while muted (or on the
-    // selection fill, which Honeydew has none of); otherwise the body's ink at half strength.
-    let edge_ink = if look.dimmed {
+    // The leading edge, over the name bar's left end: the raw channel colour while muted or
+    // selected (Suhina's paint_clip: edge_ink = rgb(clip.color) when off or selection_fill is
+    // Some, i.e. muted or selected); otherwise the body's ink at half strength. A dark mix on a
+    // selected clip reads as a shadow down its left edge.
+    let edge_ink = if look.dimmed || look.current {
         color
     } else {
         mix(body_color, ink, 0.5)
