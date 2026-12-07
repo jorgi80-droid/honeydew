@@ -206,7 +206,7 @@ fn level_or_pan_face(
     let fill_ink = if c.disabled {
         colors.menu_fill.to_color32()
     } else {
-        colors.text.to_color32()
+        colors.control_selected.to_color32()
     };
     let font = m.font_id(FontSize::Pt8);
     if primary_down_on(ui, response) || hovered(ui, response) {
@@ -217,17 +217,23 @@ fn level_or_pan_face(
         );
     }
     if c.bipolar {
-        // Pan: a flat field, centre ticks 2 pt tall at its top and bottom, a thin bar along its bottom from
-        // the centre to the value, the value centred on it.
-        painter.rect_filled(field, 0.0, track_ink);
+        // Pan: a flat field in the pan background, centre ticks 2 pt tall at its top and bottom in the
+        // pan-centre ink, a thin bar along its bottom from the centre to the value in the selected-control
+        // fill, the value centred on it.
+        painter.rect_filled(field, 0.0, colors.pan_background.to_color32());
+        let tick_ink = if c.disabled {
+            fill_ink
+        } else {
+            colors.pan_center.to_color32()
+        };
         let cx = field.center().x.round() - 0.5;
         let tick = Rect::from_x_y_ranges(cx - t / 2.0..=cx + t / 2.0, field.top()..=field.top() + 2.0);
-        painter.rect_filled(tick, 0.0, fill_ink);
+        painter.rect_filled(tick, 0.0, tick_ink);
         let tick = Rect::from_x_y_ranges(
             cx - t / 2.0..=cx + t / 2.0,
             field.bottom() - 2.0..=field.bottom(),
         );
-        painter.rect_filled(tick, 0.0, fill_ink);
+        painter.rect_filled(tick, 0.0, tick_ink);
         let to = field.center().x + field.width() / 2.0 * (v - 0.5) * 2.0;
         let bar = Rect::from_min_max(
             pos2(cx.min(to), field.bottom() - PAN_BAR_H),

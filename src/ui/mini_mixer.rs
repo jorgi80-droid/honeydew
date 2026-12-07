@@ -90,7 +90,6 @@ const METER_SHARE: f32 = 1.0 / 8.0;
 /// (`--track-headerSelectedBackground`) and a muted header's grey (`--track-headerMutedBackground`).
 const HEADER_TINT: f32 = 0.82;
 const COLOR_BAND: f32 = 6.0;
-const SELECTED_HEADER_BG: Rgba = Rgba::hex(0x3E3E4C);
 const MUTED_HEADER_GREY: Rgba = Rgba::hex(0xA9A6A0);
 /// Suhina's header buttons: the track-on toggle's width (`ON_TOGGLE` = 30), the solo button's (`SOLO` = 26),
 /// their height (the header row, `HEADER_ROW` = 16).
@@ -231,7 +230,7 @@ pub fn show(
         let fill = match kind {
             RowKind::Sub => c.control_fill,
             _ if muted => MUTED_HEADER_GREY,
-            _ if is_current => mix(SELECTED_HEADER_BG, channel, HEADER_TINT),
+            _ if is_current => mix(c.header_selected, channel, HEADER_TINT),
             _ => mix(c.module_fill, channel, HEADER_TINT),
         };
         painter.rect_filled(rect, 0.0, fill.to_color32());
@@ -262,9 +261,9 @@ pub fn show(
             let scale = (cell.height() / icon_edge(1.0, m)).min(1.0);
             draw_icon(&painter, cell, row.icon, icon_ink, scale, m);
             if col.multitrack && row.armed {
-                // Suhina's arm: a red ring with the dot filled while armed.
+                // Suhina's arm: a red ring with the dot filled while armed, in the theme's recording red.
                 let (center, radius) = armed_dot(cell, m);
-                let red = crate::theme::RECORD_COLOR.to_color32();
+                let red = c.recording.to_color32();
                 painter.circle_stroke(center, radius, Stroke::new(1.2, red));
                 painter.circle_filled(center, radius, red);
             }

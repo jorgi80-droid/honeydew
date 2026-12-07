@@ -66,3 +66,27 @@ Design reference: Suhina's `docs/design/brief.md` and
 `docs/design/components.md` (in the suhina-daw repo) describe every token and
 component measurement; `docs/design/reference/arrangement-minimal-v3.png` is
 the visual target.
+
+> **Warning: the brief and components doc do NOT match the running app or the
+> paint code in 18 places** (see `~/workspace/honeydew-suhina-port/AUDIT.md`).
+> The code is the truth: verify every claim against `crates/ui/src/kit/*` and
+> `crates/ui/src/arrangement/*` before porting it.
+
+## Port progress (branch `redesign/suhina-ui`)
+
+- **Step 1 — theme layer** (`d73a370`): built-in theme 9 "Suhina Studio", default theme 9.
+- **Step 2 — widget shapes** (`ab17fe6`, `9f655c5`): `shaped_visuals()`, flat `floating_button`, Suhina knob face.
+- **Step 3a — clips** (`68833e4`, redone `7639a02`): colour-filled clip body at 82%, 22 pt name bar,
+  3 px leading edge, flat note ink, grid lines through the body.
+- **Step 3b — headers** (`e583a63`, redone `7af951b`): tinted 82% fill, 6 pt left band, number/S/arm
+  toggles, Suhina volume capsule + pan field.
+- **Tokens — all 38 sheet tokens mapped** (this step; `RECORD_COLOR`, `shaped_visuals()` and
+  `text_on_accent` fixes landed in `7af951b`): `ThemeColors` grew from 11 to 37 roles; theme 9
+  carries the exact `core.css` values, the other themes and user JSON themes derive them from the
+  six main colours at the sheet's percentages (sRGB mix, not oklab); `text_on()` is Suhina's 4.5:1
+  contrast rule. Still open: the 30 base-sheet colours (§1.2 of the audit — muted greys, browser
+  icon colours, sample map, EQ colours), fonts (Manrope/IBM Plex Mono, binary transfer pending),
+  `text_styles` 12/11/9.
+- **Next:** step 4 mixer, step 5 browser, step 6 device FX + instruments; the no-sound APK build last.
+
+Not compile-verified yet: no Rust toolchain in the VM where this work is done.

@@ -10,8 +10,9 @@
 use eframe::egui::Color32;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// Fixed (not themeable) record colour, `#FF0000`.
-/// Suhina's `--recording`: the arm and record red.
+/// Fixed (not themeable) record colour, `#E5484D`: Suhina's `--recording`, the arm and record red.
+/// The theme role [`ThemeColors::recording`] carries the same value so themed surfaces can read it
+/// from the theme; this const stays for the places that need the red whatever the theme is.
 pub const RECORD_COLOR: Rgba = Rgba::hex(0xE5484D);
 /// Alpha of disabled items and controls: shown in place, dimmed and inert.
 pub const DISABLED_ALPHA: f32 = 0.3;
@@ -66,6 +67,30 @@ impl Rgba {
         let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         Color32::from_rgba_unmultiplied(ch(self.r), ch(self.g), ch(self.b), ch(self.a))
     }
+
+    /// `self` moved `t` of the way toward `other`, opaque.
+    pub fn mix(self, other: Rgba, t: f32) -> Rgba {
+        let ch = |x: f32, y: f32| x + (y - x) * t;
+        Rgba::rgb(ch(self.r, other.r), ch(self.g, other.g), ch(self.b, other.b))
+    }
+
+    /// Relative luminance, 0 … 1 (WCAG 2, sRGB).
+    pub fn luminance(self) -> f32 {
+        let linear = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
+    }
+
+    /// Contrast ratio against `other`, 1 … 21 (WCAG 2's relative luminance).
+    pub fn contrast_ratio(self, other: Rgba) -> f32 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
 }
 
 impl Serialize for Rgba {
@@ -82,7 +107,10 @@ impl<'de> Deserialize<'de> for Rgba {
     }
 }
 
-/// The 11 colour roles of a theme.
+/// The 37 colour roles of a theme: the 11 original roles, then the 26 Suhina sheet tokens
+/// (`suhina-ui/crates/theme-package/src/core.css`) the redesign's first step left unmapped. A token's
+/// name here is its token with the dots dropped (`control.activeBackground` → `control_active`); the
+/// browser's four text tokens are the text roles again, so they have no role of their own.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThemeColors {
@@ -98,6 +126,58 @@ pub struct ThemeColors {
     pub black_key: Rgba,
     pub white_key_disabled: Rgba,
     pub black_key_disabled: Rgba,
+    /// `panel.hoverBackground`: a panel or row under the pointer.
+    pub panel_hover: Rgba,
+    /// `control.activeBackground`: a pressed or chosen control.
+    pub control_active: Rgba,
+    /// `control.playingBackground`: a clip or scene that is playing.
+    pub control_playing: Rgba,
+    /// `control.selectedBackground`: a chosen option, a lit toggle, the fill of a volume/pan field.
+    pub control_selected: Rgba,
+    /// `border`: the hairline between regions and rows.
+    pub border: Rgba,
+    /// `border.strong`: a Launcher column, a track line.
+    pub border_strong: Rgba,
+    /// `grid.major`: a bar line, a lane separator.
+    pub grid_major: Rgba,
+    /// `grid.minor`: a subdivision between bar lines.
+    pub grid_minor: Rgba,
+    /// `track.headerSelectedBackground`: a selected track's header.
+    pub header_selected: Rgba,
+    /// `track.mutedBackground`: the body of a muted track.
+    pub track_muted: Rgba,
+    /// `text.secondary`: labels and notes.
+    pub text_secondary: Rgba,
+    /// `text.hint`: inactive text, hints, section titles.
+    pub text_hint: Rgba,
+    /// `text.value`: clip names and values in fields.
+    pub text_value: Rgba,
+    /// `text.playing`: the name of a clip that is playing.
+    pub text_playing: Rgba,
+    /// `text.onColorLight`: light ink for text on a colour.
+    pub text_on_color_light: Rgba,
+    /// `text.onColorDark`: dark ink for text on a colour.
+    pub text_on_color_dark: Rgba,
+    /// `automation.pin`: an automation lane's pin.
+    pub automation_pin: Rgba,
+    /// `selection`: the outline of a selected device (gold, not the accent).
+    pub selection: Rgba,
+    /// `selection.background`: a selected header or clip, the lane tint.
+    pub selection_background: Rgba,
+    /// `recording`: recording and errors.
+    pub recording: Rgba,
+    /// `recording.background`: behind an arm button and a recording clip.
+    pub recording_background: Rgba,
+    /// `meter.normal`: a meter below its peak.
+    pub meter_normal: Rgba,
+    /// `meter.hot`: a meter near its peak.
+    pub meter_hot: Rgba,
+    /// `slot.empty`: the mark in an empty clip slot.
+    pub slot_empty: Rgba,
+    /// `pan.background`: behind a track header's pan field.
+    pub pan_background: Rgba,
+    /// `pan.center`: the centre mark of a pan field.
+    pub pan_center: Rgba,
 }
 
 impl ThemeColors {
@@ -137,6 +217,36 @@ impl ThemeColors {
         best.map_or(self.background, |(c, _)| c)
     }
 
+    /// Text drawn on `fill`: the light or the dark ink for text on a colour, whichever stands out more
+    /// from it, so a name stays readable on any track colour of any theme — Suhina's `text_on`
+    /// (`suhina-ui/crates/ui/src/kit/theme.rs`): the inks are the `text.onColorLight` and
+    /// `text.onColorDark` roles. If neither reaches 4.5:1 on the fill, black or white, whichever reads
+    /// better. The track's stored RGB is never changed for contrast.
+    pub fn text_on(&self, fill: Rgba) -> Rgba {
+        let (light, dark) = (self.text_on_color_light, self.text_on_color_dark);
+        // Like Suhina's `text_contrast`: a translucent ink is first blended over the fill, so faint
+        // text counts as faint.
+        let contrast = |ink: Rgba| {
+            let blend = |t: f32, f: f32| t * ink.a + f * (1.0 - ink.a);
+            Rgba::rgb(blend(ink.r, fill.r), blend(ink.g, fill.g), blend(ink.b, fill.b))
+                .contrast_ratio(fill)
+        };
+        let chosen = if contrast(light) >= contrast(dark) {
+            light
+        } else {
+            dark
+        };
+        if contrast(chosen) >= 4.5 {
+            chosen
+        } else if Rgba::rgb(1.0, 1.0, 1.0).contrast_ratio(fill)
+            >= Rgba::rgb(0.0, 0.0, 0.0).contrast_ratio(fill)
+        {
+            Rgba::rgb(1.0, 1.0, 1.0)
+        } else {
+            Rgba::rgb(0.0, 0.0, 0.0)
+        }
+    }
+
     /// egui's stock-widget visuals in the redesign's shape — Suhina's `shaped`
     /// (`suhina-ui/crates/ui/src/kit/theme.rs`): square corners, no shadows, no widget outline or
     /// expansion at rest, a transparent text-field background, and the fills taken from these colours.
@@ -157,29 +267,53 @@ impl ThemeColors {
         visuals.popup_shadow = eframe::egui::epaint::Shadow::NONE;
         // Suhina's `sheet_visuals` (`kit/theme.rs`): the panels and windows are the panel background
         // (`widget[kind="window"]`), the fields the window background, the selection the checked widget's
-        // background with a hairline accent stroke, the window's edge the border. In Honeydew's roles:
-        // panel = `moduleFill`, field = `background`, border = `controlFill`, selection = the hover fill
-        // (`menuFill` is the closest role; the sheet's checked background `--control-activeBackground`
-        // #4B4A46 has no role yet — see the token gap in `PORTING.md`).
+        // background with a hairline accent stroke, the window's edge the border, and each state's ink its
+        // own text role (static: secondary, rest: value, hovered/pressed: primary). The static widget
+        // keeps the sheet's hairline border; the rest have none.
         visuals.panel_fill = self.module_fill.to_color32();
         visuals.window_fill = self.module_fill.to_color32();
         visuals.faint_bg_color = self.module_fill.to_color32();
         visuals.extreme_bg_color = self.background.to_color32();
-        visuals.window_stroke = Stroke::new(1.0, self.control_fill.to_color32());
-        visuals.selection.bg_fill = self.menu_fill.to_color32();
+        visuals.window_stroke = Stroke::new(1.0, self.border.to_color32());
+        visuals.selection.bg_fill = self.control_active.to_color32();
         visuals.selection.stroke = Stroke::new(1.0, self.accent.to_color32());
-        for (widget, fill) in [
-            (&mut visuals.widgets.noninteractive, self.module_fill),
-            (&mut visuals.widgets.inactive, self.control_fill),
-            (&mut visuals.widgets.hovered, self.menu_fill),
-            (&mut visuals.widgets.active, self.menu_fill),
-            (&mut visuals.widgets.open, self.menu_fill),
+        for (widget, fill, ink, outline) in [
+            (
+                &mut visuals.widgets.noninteractive,
+                self.module_fill,
+                self.text_secondary,
+                Stroke::new(1.0, self.border.to_color32()),
+            ),
+            (
+                &mut visuals.widgets.inactive,
+                self.control_fill,
+                self.text_value,
+                Stroke::NONE,
+            ),
+            (
+                &mut visuals.widgets.hovered,
+                self.menu_fill,
+                self.text,
+                Stroke::NONE,
+            ),
+            (
+                &mut visuals.widgets.active,
+                self.control_active,
+                self.text,
+                Stroke::NONE,
+            ),
+            (
+                &mut visuals.widgets.open,
+                self.control_active,
+                self.text,
+                Stroke::NONE,
+            ),
         ] {
             widget.bg_fill = fill.to_color32();
             widget.weak_bg_fill = fill.to_color32();
-            widget.fg_stroke = Stroke::new(1.0, self.text.to_color32());
+            widget.fg_stroke = Stroke::new(1.0, ink.to_color32());
             widget.corner_radius = CornerRadius::ZERO;
-            widget.bg_stroke = Stroke::NONE;
+            widget.bg_stroke = outline;
             widget.expansion = 0.0;
         }
         visuals
@@ -236,6 +370,32 @@ struct RawColors {
     black_key: Option<Rgba>,
     white_key_disabled: Option<Rgba>,
     black_key_disabled: Option<Rgba>,
+    panel_hover: Option<Rgba>,
+    control_active: Option<Rgba>,
+    control_playing: Option<Rgba>,
+    control_selected: Option<Rgba>,
+    border: Option<Rgba>,
+    border_strong: Option<Rgba>,
+    grid_major: Option<Rgba>,
+    grid_minor: Option<Rgba>,
+    header_selected: Option<Rgba>,
+    track_muted: Option<Rgba>,
+    text_secondary: Option<Rgba>,
+    text_hint: Option<Rgba>,
+    text_value: Option<Rgba>,
+    text_playing: Option<Rgba>,
+    text_on_color_light: Option<Rgba>,
+    text_on_color_dark: Option<Rgba>,
+    automation_pin: Option<Rgba>,
+    selection: Option<Rgba>,
+    selection_background: Option<Rgba>,
+    recording: Option<Rgba>,
+    recording_background: Option<Rgba>,
+    meter_normal: Option<Rgba>,
+    meter_hot: Option<Rgba>,
+    slot_empty: Option<Rgba>,
+    pan_background: Option<Rgba>,
+    pan_center: Option<Rgba>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -266,22 +426,96 @@ impl RawTheme {
             self.options.unwrap_or_default(),
         );
         let text = c.text.unwrap_or(Rgba::hex(0xC7CEDA));
+        let background = c.background.unwrap_or(Rgba::hex(0x21272B));
+        let control_fill = c.control_fill.unwrap_or(Rgba::hex(0x31373B));
+        let module_fill = c.module_fill.unwrap_or(Rgba::hex(0x394046));
+        let menu_fill = c.menu_fill.unwrap_or(Rgba::hex(0x434C51));
+        let accent = c.accent.unwrap_or(text);
+        // The sheet's derived roles, from Suhina's formulas (`suhina-studio/theme.css`, `color-mix`):
+        // a surface lightened toward the ink (panel-hover 7%, border 9%, strong 20%, active 22%),
+        // a ground lightened toward the ink (grid-major 9%, minor 5%), an ink darkened toward the
+        // surface (secondary 25%, hint 48%, value 8%), a surface tinted (playing 40%, header-selected
+        // 22%), an ink lightened toward the ground (selected 12%), an accent lightened toward white
+        // (selection-background 60%), a surface warmed toward recording (22%). Honeydew mixes in sRGB,
+        // Suhina in oklab, so a derived value is the same percentage but not the oklab-exact colour;
+        // theme 9 sets the exact sheet values in `builtin_themes`.
+        let border_strong = c
+            .border_strong
+            .unwrap_or_else(|| module_fill.mix(text, 0.20));
+        let selection = c.selection.unwrap_or(accent);
+        let recording = c.recording.unwrap_or(RECORD_COLOR);
         Theme {
             id: self.id,
             name: self.name,
             colors: ThemeColors {
-                background: c.background.unwrap_or(Rgba::hex(0x21272B)),
-                control_fill: c.control_fill.unwrap_or(Rgba::hex(0x31373B)),
-                module_fill: c.module_fill.unwrap_or(Rgba::hex(0x394046)),
-                menu_fill: c.menu_fill.unwrap_or(Rgba::hex(0x434C51)),
+                background,
+                control_fill,
+                module_fill,
+                menu_fill,
                 text,
                 // A fixed default, not the theme's background: no built-in theme sets it.
                 text_on_accent: c.text_on_accent.unwrap_or(Rgba::hex(0x21272B)),
-                accent: c.accent.unwrap_or(text),
+                accent,
                 white_key: c.white_key.unwrap_or(Rgba::hex(0xC7CEDA)),
                 black_key: c.black_key.unwrap_or(Rgba::hex(0x21272B)),
                 white_key_disabled: c.white_key_disabled.unwrap_or(Rgba::hex(0x9FA6B0)),
                 black_key_disabled: c.black_key_disabled.unwrap_or(Rgba::hex(0x717981)),
+                panel_hover: c
+                    .panel_hover
+                    .unwrap_or_else(|| module_fill.mix(text, 0.07)),
+                control_active: c
+                    .control_active
+                    .unwrap_or_else(|| module_fill.mix(text, 0.22)),
+                control_playing: c
+                    .control_playing
+                    .unwrap_or_else(|| module_fill.mix(accent, 0.40)),
+                control_selected: c
+                    .control_selected
+                    .unwrap_or_else(|| text.mix(background, 0.12)),
+                border: c.border.unwrap_or_else(|| module_fill.mix(text, 0.09)),
+                border_strong,
+                grid_major: c
+                    .grid_major
+                    .unwrap_or_else(|| background.mix(text, 0.09)),
+                grid_minor: c
+                    .grid_minor
+                    .unwrap_or_else(|| background.mix(text, 0.05)),
+                header_selected: c
+                    .header_selected
+                    .unwrap_or_else(|| module_fill.mix(accent, 0.22)),
+                track_muted: c
+                    .track_muted
+                    .unwrap_or_else(|| background.mix(text, 0.02)),
+                text_secondary: c
+                    .text_secondary
+                    .unwrap_or_else(|| text.mix(module_fill, 0.25)),
+                text_hint: c
+                    .text_hint
+                    .unwrap_or_else(|| text.mix(module_fill, 0.48)),
+                text_value: c
+                    .text_value
+                    .unwrap_or_else(|| text.mix(module_fill, 0.08)),
+                text_playing: c.text_playing.unwrap_or(Rgba::hex(0xFFFFFF)),
+                text_on_color_light: c.text_on_color_light.unwrap_or(text),
+                text_on_color_dark: c.text_on_color_dark.unwrap_or(background),
+                automation_pin: c.automation_pin.unwrap_or(accent),
+                selection,
+                selection_background: c
+                    .selection_background
+                    .unwrap_or_else(|| accent.mix(Rgba::hex(0xFFFFFF), 0.60)),
+                recording,
+                recording_background: c
+                    .recording_background
+                    .unwrap_or_else(|| module_fill.mix(recording, 0.22)),
+                meter_normal: c.meter_normal.unwrap_or(Rgba::hex(0x8BC48A)),
+                meter_hot: c.meter_hot.unwrap_or(selection),
+                slot_empty: c.slot_empty.unwrap_or(border_strong),
+                pan_background: c
+                    .pan_background
+                    .unwrap_or_else(|| background.mix(module_fill, 0.25)),
+                pan_center: c
+                    .pan_center
+                    .unwrap_or_else(|| text.mix(background, 0.50)),
             },
             options: ThemeOptions {
                 accent_saturation: o.accent_saturation.unwrap_or(0.9),
@@ -326,6 +560,34 @@ pub fn builtin_themes() -> Vec<Theme> {
                 black_key: key(1),
                 white_key_disabled: key(2),
                 black_key_disabled: key(3),
+                // The derived roles: a built-in row sets none of them; `resolve` derives them from
+                // the six main colours, and theme 9 gets the exact sheet values after the table.
+                panel_hover: None,
+                control_active: None,
+                control_playing: None,
+                control_selected: None,
+                border: None,
+                border_strong: None,
+                grid_major: None,
+                grid_minor: None,
+                header_selected: None,
+                track_muted: None,
+                text_secondary: None,
+                text_hint: None,
+                text_value: None,
+                text_playing: None,
+                text_on_color_light: None,
+                text_on_color_dark: None,
+                automation_pin: None,
+                selection: None,
+                selection_background: None,
+                recording: None,
+                recording_background: None,
+                meter_normal: None,
+                meter_hot: None,
+                slot_empty: None,
+                pan_background: None,
+                pan_center: None,
             }),
             options: Some(RawOptions {
                 accent_saturation: opt(0),
@@ -424,6 +686,36 @@ pub fn builtin_themes() -> Vec<Theme> {
     // Suhina's `--text-inverse`: the ink on the iris accent (the row leaves `text_on_accent` unset,
     // which would resolve to the dark-slate default).
     themes[9].colors.text_on_accent = Rgba::hex(0x1D1C1A);
+    // The exact sheet values (`suhina-ui/crates/theme-package/src/core.css`): the derived roles above
+    // mix in sRGB, Suhina's sheet in oklab, so theme 9 sets them outright instead of trusting the
+    // derivation.
+    let c = &mut themes[9].colors;
+    c.panel_hover = Rgba::hex(0x31302C);
+    c.control_active = Rgba::hex(0x4B4A46);
+    c.control_playing = Rgba::hex(0x545472);
+    c.control_selected = Rgba::hex(0xD0CCC6);
+    c.border = Rgba::hex(0x343330);
+    c.border_strong = Rgba::hex(0x484642);
+    c.grid_major = Rgba::hex(0x2C2B29);
+    c.grid_minor = Rgba::hex(0x252422);
+    c.header_selected = Rgba::hex(0x3E3E4C);
+    c.track_muted = Rgba::hex(0x21201D);
+    c.text_secondary = Rgba::hex(0xB5B2AC);
+    c.text_hint = Rgba::hex(0x85837E);
+    c.text_value = Rgba::hex(0xDAD6D0);
+    c.text_playing = Rgba::hex(0xFFFFFF);
+    c.text_on_color_light = Rgba::hex(0xECE8E1);
+    c.text_on_color_dark = Rgba::hex(0x1D1C1A);
+    c.automation_pin = Rgba::hex(0xA6A3FF);
+    c.selection = Rgba::hex(0xE3C86A);
+    c.selection_background = Rgba::hex(0xDBDAFF);
+    c.recording = Rgba::hex(0xE5484D);
+    c.recording_background = Rgba::hex(0x4D2F2B);
+    c.meter_normal = Rgba::hex(0x8BC48A);
+    c.meter_hot = Rgba::hex(0xE3C86A);
+    c.slot_empty = Rgba::hex(0x484642);
+    c.pan_background = Rgba::hex(0x1F1E1C);
+    c.pan_center = Rgba::hex(0x817F7A);
     themes
 }
 
@@ -673,8 +965,8 @@ mod tests {
         assert_eq!(c.best_contrasting(Rgba::hex(0xFFFFFF), &[b, a]), b);
     }
 
-    /// All 11 colour roles, in struct order.
-    fn all_colors(c: &ThemeColors) -> [Rgba; 11] {
+    /// All 37 colour roles, in struct order.
+    fn all_colors(c: &ThemeColors) -> [Rgba; 37] {
         [
             c.background,
             c.control_fill,
@@ -687,7 +979,121 @@ mod tests {
             c.black_key,
             c.white_key_disabled,
             c.black_key_disabled,
+            c.panel_hover,
+            c.control_active,
+            c.control_playing,
+            c.control_selected,
+            c.border,
+            c.border_strong,
+            c.grid_major,
+            c.grid_minor,
+            c.header_selected,
+            c.track_muted,
+            c.text_secondary,
+            c.text_hint,
+            c.text_value,
+            c.text_playing,
+            c.text_on_color_light,
+            c.text_on_color_dark,
+            c.automation_pin,
+            c.selection,
+            c.selection_background,
+            c.recording,
+            c.recording_background,
+            c.meter_normal,
+            c.meter_hot,
+            c.slot_empty,
+            c.pan_background,
+            c.pan_center,
         ]
+    }
+
+    #[test]
+    fn suhina_studio_tokens_are_the_core_css_values() {
+        let c = theme_by_id(9).colors;
+        for (got, hex) in [
+            (c.panel_hover, 0x31302C),
+            (c.control_active, 0x4B4A46),
+            (c.control_playing, 0x545472),
+            (c.control_selected, 0xD0CCC6),
+            (c.border, 0x343330),
+            (c.border_strong, 0x484642),
+            (c.grid_major, 0x2C2B29),
+            (c.grid_minor, 0x252422),
+            (c.header_selected, 0x3E3E4C),
+            (c.track_muted, 0x21201D),
+            (c.text_secondary, 0xB5B2AC),
+            (c.text_hint, 0x85837E),
+            (c.text_value, 0xDAD6D0),
+            (c.text_playing, 0xFFFFFF),
+            (c.text_on_color_light, 0xECE8E1),
+            (c.text_on_color_dark, 0x1D1C1A),
+            (c.automation_pin, 0xA6A3FF),
+            (c.selection, 0xE3C86A),
+            (c.selection_background, 0xDBDAFF),
+            (c.recording, 0xE5484D),
+            (c.recording_background, 0x4D2F2B),
+            (c.meter_normal, 0x8BC48A),
+            (c.meter_hot, 0xE3C86A),
+            (c.slot_empty, 0x484642),
+            (c.pan_background, 0x1F1E1C),
+            (c.pan_center, 0x817F7A),
+        ] {
+            assert_eq!(got.to_hex(), Rgba::hex(hex).to_hex(), "{hex:06X}");
+        }
+    }
+
+    #[test]
+    fn derived_tokens_follow_the_sheet_formulas() {
+        // Classic Gray's mains, mixed in sRGB at the sheet's percentages (a 1/255 tolerance covers the
+        // float rounding either side of a truncation boundary).
+        let c = theme_by_id(0).colors;
+        for (got, hex) in [
+            (c.panel_hover, 0x424950),
+            (c.control_active, 0x585F66),
+            (c.control_playing, 0x865D43),
+            (c.control_selected, 0xB3B9C4),
+            (c.border, 0x454C53),
+            (c.border_strong, 0x555C63),
+            (c.grid_major, 0x2F363A),
+            (c.grid_minor, 0x292F33),
+            (c.header_selected, 0x635044),
+            (c.track_muted, 0x242A2E),
+            (c.text_secondary, 0xA3AAB4),
+            (c.text_hint, 0x828992),
+            (c.text_value, 0xBBC2CE),
+            (c.selection_background, 0xFDD0B2),
+            (c.recording_background, 0x5E4147),
+            (c.pan_background, 0x272D31),
+            (c.pan_center, 0x747A82),
+        ] {
+            assert_color_near(got, hex, 2.0 / 255.0);
+        }
+        // The roles that default to another role, not a mix.
+        assert_eq!(c.text_on_color_light, c.text);
+        assert_eq!(c.text_on_color_dark, c.background);
+        assert_eq!(c.automation_pin, c.accent);
+        assert_eq!(c.selection, c.accent);
+        assert_eq!(c.meter_hot, c.selection);
+        assert_eq!(c.slot_empty, c.border_strong);
+        assert_eq!(c.recording, RECORD_COLOR);
+        assert_eq!(c.text_playing.to_hex(), "FFFFFF");
+        assert_eq!(c.meter_normal.to_hex(), "8BC48A");
+    }
+
+    #[test]
+    fn text_on_picks_the_ink_that_reaches_4_5_to_1() {
+        let c = theme_by_id(9).colors;
+        // Black and white fills: the light and dark inks respectively, both far past 4.5:1.
+        assert_eq!(c.text_on(Rgba::hex(0x000000)), c.text_on_color_light);
+        assert_eq!(c.text_on(Rgba::hex(0xFFFFFF)), c.text_on_color_dark);
+        // Suhina's pink clip body: the dark ink reaches 4.95:1, the light one 2.82:1.
+        assert_eq!(
+            c.text_on(Rgba::hex(0xD8638F)),
+            Rgba::hex(0x1D1C1A)
+        );
+        // Mid grey: neither ink reaches 4.5:1, so black wins over white (5.32:1 vs 3.95:1).
+        assert_eq!(c.text_on(Rgba::hex(0x808080)), Rgba::hex(0x000000));
     }
 
     /// All 4 options, in struct order.
@@ -734,6 +1140,9 @@ mod tests {
         for key in [
             "whiteKeyDisabled",
             "textOnAccent",
+            "controlActive",
+            "textSecondary",
+            "panBackground",
             "playlistTrackBackgroundTransparency",
         ] {
             assert!(

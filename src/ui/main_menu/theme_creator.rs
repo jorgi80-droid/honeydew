@@ -66,8 +66,9 @@ pub const NAME_FIRST: &str = "Enter theme name";
 /// The `Load themes` menu's value of the first user theme; the built-ins' are their ids.
 const USER_THEMES: usize = 1000;
 
-/// The colour rows, in order: the label and the role.
-const ROLES: [&str; 11] = [
+/// The colour rows, in order: the label and the role — the 11 original roles, then the 26 Suhina
+/// sheet tokens, so every role a theme file can carry is editable here.
+const ROLES: [&str; 37] = [
     "Accent",
     "Background",
     "Text",
@@ -79,6 +80,32 @@ const ROLES: [&str; 11] = [
     "Black key",
     "White key disabled",
     "Black key disabled",
+    "Panel hover",
+    "Control active",
+    "Control playing",
+    "Control selected",
+    "Border",
+    "Border strong",
+    "Grid major",
+    "Grid minor",
+    "Header selected",
+    "Track muted",
+    "Text secondary",
+    "Text hint",
+    "Text value",
+    "Text playing",
+    "Text on light colour",
+    "Text on dark colour",
+    "Automation pin",
+    "Selection",
+    "Selection background",
+    "Recording",
+    "Recording background",
+    "Meter normal",
+    "Meter hot",
+    "Slot empty",
+    "Pan background",
+    "Pan center",
 ];
 
 fn role(c: &mut ThemeColors, i: usize) -> &mut Rgba {
@@ -93,7 +120,33 @@ fn role(c: &mut ThemeColors, i: usize) -> &mut Rgba {
         7 => &mut c.white_key,
         8 => &mut c.black_key,
         9 => &mut c.white_key_disabled,
-        _ => &mut c.black_key_disabled,
+        10 => &mut c.black_key_disabled,
+        11 => &mut c.panel_hover,
+        12 => &mut c.control_active,
+        13 => &mut c.control_playing,
+        14 => &mut c.control_selected,
+        15 => &mut c.border,
+        16 => &mut c.border_strong,
+        17 => &mut c.grid_major,
+        18 => &mut c.grid_minor,
+        19 => &mut c.header_selected,
+        20 => &mut c.track_muted,
+        21 => &mut c.text_secondary,
+        22 => &mut c.text_hint,
+        23 => &mut c.text_value,
+        24 => &mut c.text_playing,
+        25 => &mut c.text_on_color_light,
+        26 => &mut c.text_on_color_dark,
+        27 => &mut c.automation_pin,
+        28 => &mut c.selection,
+        29 => &mut c.selection_background,
+        30 => &mut c.recording,
+        31 => &mut c.recording_background,
+        32 => &mut c.meter_normal,
+        33 => &mut c.meter_hot,
+        34 => &mut c.slot_empty,
+        35 => &mut c.pan_background,
+        _ => &mut c.pan_center,
     }
 }
 

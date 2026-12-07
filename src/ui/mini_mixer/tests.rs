@@ -308,7 +308,7 @@ fn header_fill(rig: &Rig, channel: usize, current: bool) -> Color32 {
     let theme = theme_by_id(0);
     let channel = channel_color(rig.song.channels[channel].hue, &theme);
     let fill = if current {
-        mix(SELECTED_HEADER_BG, channel, HEADER_TINT)
+        mix(colors().header_selected, channel, HEADER_TINT)
     } else {
         mix(colors().module_fill, channel, HEADER_TINT)
     };
@@ -459,7 +459,7 @@ fn the_name_is_8_pt_right_and_top_in_the_ink_that_reads_on_the_header_fill_with_
     let name_ink = |channel: usize, current: bool| {
         let fill = if current {
             mix(
-                SELECTED_HEADER_BG,
+                colors().header_selected,
                 channel_color(rig.song.channels[channel].hue, &theme),
                 HEADER_TINT,
             )
@@ -639,16 +639,19 @@ fn the_sliders_are_suhina_fields_a_capsule_for_level_a_flat_field_for_pan() {
         part(RowKind::Primary, 1, PAN),
         part(RowKind::Primary, 1, LEVEL),
     );
-    let (control_fill, text) = (
+    let (control_fill, text, pan_background, control_selected) = (
         colors().control_fill.to_color32(),
         colors().text.to_color32(),
+        colors().pan_background.to_color32(),
+        colors().control_selected.to_color32(),
     );
     // No thumbs on the fields: the value sits on the field, not on a disc.
     assert!(
         !(rig.circles().into_iter())
             .any(|c| pan.contains(c.0) || level.contains(c.0))
     );
-    // The fields: 16 pt tall, centred, 0.5 U in, in `controlFill`.
+    // The fields: 16 pt tall, centred, 0.5 U in — the level capsule in `controlFill`, the pan field in
+    // the pan background.
     let field = |leaf: Rect| {
         r(
             leaf.left() + 0.5 * U,
@@ -658,9 +661,9 @@ fn the_sliders_are_suhina_fields_a_capsule_for_level_a_flat_field_for_pan() {
         )
     };
     assert!(rig.rects().contains(&(field(level), control_fill)));
-    assert!(rig.rects().contains(&(field(pan), control_fill)));
+    assert!(rig.rects().contains(&(field(pan), pan_background)));
     // Pan at the far right: the thin bar along the field's bottom, from its centre (rounded to the half
-    // point) to its right end.
+    // point) to its right end, in the selected-control fill.
     assert!(rig.rects().contains(&(
         r(
             pan.center().x.round() - 0.5,
@@ -668,7 +671,7 @@ fn the_sliders_are_suhina_fields_a_capsule_for_level_a_flat_field_for_pan() {
             pan.right() - 0.5 * U,
             pan.center().y + 8.0
         ),
-        text
+        control_selected
     )));
     // Level at 0: no fill; its value reads "-inf." on the track, in the text colour.
     let value = (rig.texts().into_iter())
@@ -861,7 +864,7 @@ fn an_armed_channel_keeps_its_ring_and_dot_in_the_record_colour() {
         .collect::<Vec<_>>();
     // Suhina's arm: the ring (an unfilled circle) and the filled dot, both in the record colour.
     assert_eq!(at.len(), 2, "{at:?}");
-    assert!(at.iter().any(|c| c.2 == crate::theme::RECORD_COLOR.to_color32()));
+    assert!(at.iter().any(|c| c.2 == colors().recording.to_color32()));
     assert!(at.iter().any(|c| c.2 == Color32::TRANSPARENT));
 }
 

@@ -2440,14 +2440,10 @@ fn name_bar_h(b: Rect) -> Option<f32> {
     (b.height() >= BODY_LEAST).then(|| NAME_BAR_H.min(b.height() * 0.5 - 1.0))
 }
 
-/// The ink that reads on `body`: dark on a light body, light on a dark one (Suhina's `ink_on`).
+/// The ink that reads on `body`: Suhina's `text_on` rule — the light or dark ink, whichever reaches
+/// 4.5:1 on the body, black or white where neither does ([`ThemeColors::text_on`]).
 pub(crate) fn ink_on(body: Rgba, theme: &Theme) -> Rgba {
-    let lightness = (body.r.max(body.g).max(body.b) + body.r.min(body.g).min(body.b)) / 2.0;
-    if lightness > 0.5 {
-        theme.colors.background
-    } else {
-        theme.colors.text
-    }
+    theme.colors.text_on(body)
 }
 
 /// Honeydew change (#187): over an audio clip whose stretch still renders, in its clip box `b` at `t` seconds, the
@@ -2655,8 +2651,7 @@ pub(crate) fn wave_mesh(
 
 /// `a` moved `t` of the way toward `b`, opaque.
 pub(crate) fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
-    let ch = |x: f32, y: f32| x + (y - x) * t;
-    Rgba::rgb(ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b))
+    a.mix(b, t)
 }
 
 /// The content colour of a clip in `color` and its miniature's tint stops at 0, [`TINT_MID`] and 1: the channel colour
