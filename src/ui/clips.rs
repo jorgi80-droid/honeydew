@@ -192,17 +192,21 @@ pub(crate) const CORNER: f32 = 0.0625;
 const NAME_TOP_H: f32 = 16.0;
 /// The size of a muted clip's mark, in points (Suhina's paint_clip MUTE_MARK).
 const MUTE_MARK: f32 = 9.0;
-/// A MIDI note line's height, in points: fixed, never scaled with U (Suhina's 2 px lines in the
-/// track colour, one row per used pitch).
-const NOTE_H: f32 = 2.0;
+/// A MIDI note block's height, in points: FLM (Camila's choice 2026-12-07, reversing the neutral-body
+/// Suhina shape) draws its notes as tall dark blocks, 10–11 px on a 231 px clip — about 5 % of the
+/// clip's height. A Find X8 row is 53.33 pt, so 5 % is ≈ 2.7 pt; fixed, never scaled with U.
+const NOTE_H: f32 = 2.7;
 /// A note row shorter than this, in points, is too crowded to read: [`notes`] draws no notes at all.
 const NOTE_MIN_ROW_H: f32 = 3.0;
 /// A clip under this height, in points, shows its name alone — no notes, waveform, seams or other
 /// content.
 const MIN_CONTENT_H: f32 = 36.0;
-/// A clip's top strip height, in points (Suhina's arrangement spec: a 2 px strip in the track
-/// colour across the clip's top edge).
-const STRIP_H: f32 = 2.0;
+/// A MIDI note block's ink, measured from Camila's FLM reference (near-black, (31, 11, 14)): the
+/// notes are dark on the saturated track-colour body, never the track colour itself.
+const NOTE_INK: Rgba = Rgba::hex(0x1F0B0E);
+/// An audio waveform's ink, measured from Camila's FLM reference (dark teal, (22, 53, 56)): the
+/// waveform is dark on the saturated track-colour body, never the track colour itself.
+const WAVE_INK: Rgba = Rgba::hex(0x163538);
 /// A muted clip's body (Suhina's muted_clip_gray): the base sheet's `arrangement clip[muted]`.
 const MUTED_BODY: Rgba = Rgba::hex(0xA9A6A0);
 /// The same, while the muted clip is selected.
@@ -697,11 +701,12 @@ impl Clips {
                 draw(&painter);
                 if !channel.lanes[r.lane].collapsed {
                     // The fade line in the clip's waveform ink (muted: stepped back toward the body).
-                    let (body_color, _, ink, _) = clip_colours(channel, look, &app.cx.theme);
+                    let (body_color, _, wave_ink_c, _) =
+                        clip_colours(channel, look, &app.cx.theme);
                     let wave_ink = if look.dimmed {
-                        mix(body_color, ink, 0.6).to_color32()
+                        mix(body_color, wave_ink_c, 0.6).to_color32()
                     } else {
-                        ink.to_color32()
+                        wave_ink_c.to_color32()
                     };
                     fades::paint(&painter, &app.cx, clip, clip_box(rect, m), axis, wave_ink);
                 }
@@ -2355,30 +2360,29 @@ struct Look {
 }
 
 /// A clip of `lane` in its clip box `b` ([`clip_box`]) on `painter`, which is clipped to the grid.
-/// Suhina's clip shape (MUSE-PACK `areas/arrangement.md`, Camila's choice 2026-12-07 — this replaces
-/// the FLM full-colour body): a plain sharp-cornered rectangle — no rounded corners, no name bar, no
-/// leading edge; the name sits directly on the body. The paint details follow Suhina's `paint_clip`
-/// (`suhina-ui/crates/ui/src/arrangement/arrangement_view/clip.rs`):
-/// 1. the body: neutral `control.background` (#343330 on theme 9), grey while muted,
-///    `control.activeBackground` (#4B4A46) while the current clip; no halo behind a selected clip
-///    (Suhina draws none; the current clip is marked by its outline, [`paint_outline`], called by
-///    the row painter after every clip);
-/// 2. a 2 pt strip in the track colour across the clip's top edge;
-/// 3. the grid showing through the body under the content (adaptive grid lines at 10 % of the
-///    ink, bar lines at 20 %), starting below the name;
-/// 4. the name ([`clip_name`]): 12 pt in `text.value` (#DAD6D0), directly on the body 4 pt in
-///    and 5 pt from the right end, 3 pt from the top, left-aligned and centred, truncated with an
-///    ellipsis; a muted clip carries a 9 pt ring-and-slash mark before its name and the name
-///    starts 13 pt further right;
-/// 5. its loop repeats ([`repeats`]): a 1.0 pt vertical seam at each one's start from the second
+/// FLM's clip shape (Camila's choice 2026-12-07, reversing the neutral-body Suhina shape of
+/// 2026-12-07 18:02 — measured from her FLM reference, `~/workspace/user/files/489505_47_0ikn.jpg`):
+/// a plain sharp-cornered rectangle — no rounded corners, no name bar, no leading edge, no top
+/// strip; the name sits directly on the body. The paint details:
+/// 1. the body: the track colour ([`channel_color`]), full and 100 % opaque, never the neutral
+///    `control.background` (#343330) — the opaque body covers the background grid, so no grid
+///    line shows through it. Grey while muted (#A9A6A0, #BDBAB4 while the current clip); no halo
+///    behind a selected clip (the current clip is marked by its outline, [`paint_outline`],
+///    called by the row painter after every clip);
+/// 2. the name ([`clip_name`]): 12 pt in the body's readable ink ([`ink_on`], near-black on a
+///    saturated body), directly on the body 4 pt in and 5 pt from the right end, 3 pt from the
+///    top, left-aligned and centred, truncated with an ellipsis; a muted clip carries a 9 pt
+///    ring-and-slash mark before its name and the name starts 13 pt further right;
+/// 3. its loop repeats ([`repeats`]): a 1.0 pt vertical seam at each one's start from the second
 ///    on, with a shallow notch cut into the top edge where a pass is at least 64 pt wide, and the
 ///    miniature of the notes ([`notes`]), automation ([`automation`]) or sample (`wave`,
-///    [`waveform`]) in the content rect below the name, in the track colour (muted content steps
-///    60 % toward the body), flat, every repeat alike. Notes are 2 pt lines centred on their
-///    pitch rows; the waveform is a solid shape with a 1 pt centre line per stereo lane. A loop
+///    [`waveform`]) in the content rect below the name, flat, every repeat alike. Notes are
+///    2.7 pt dark blocks ([`NOTE_INK`], (31, 11, 14)); the waveform is a solid shape in the dark
+///    [`WAVE_INK`] ((22, 53, 56)), peaks at 55 % with the RMS band at full strength, with a 1 pt
+///    centre line per stereo lane. A muted clip's content steps 60 % toward the body. A loop
 ///    narrower than a pixel draws no repeats, a clip under 36 pt tall shows its name alone, and a
 ///    collapsed track's clip none (#83): its name alone.
-/// 6. its take and link marks ([`paint_take_marker`], [`paint_link_marker`], Suhina #989/#1414): three stacked lines
+/// 4. its take and link marks ([`paint_take_marker`], [`paint_link_marker`], Suhina #989/#1414): three stacked lines
 ///    in the lower left for a comp part, two chain links in the lower right for a linked copy — drawn last, after the
 ///    selected outline, in the body's readable ink.
 #[allow(clippy::too_many_arguments)]
@@ -2392,57 +2396,25 @@ fn paint_clip(
     look: Look,
     b: Rect,
     axis: TimeAxis,
-    bar_beats: u32,
+    _bar_beats: u32,
 ) {
     let UiCtx { theme, m } = *cx;
     let px = 1.0 / m.ppp();
     let bg = theme.colors.background;
-    // Suhina's paint_clip draws no halo behind a selected clip: the selection is the active body
-    // (`control.activeBackground`) plus the 1 pt inside outline below. Honeydew's old current-frame glow
-    // (a faint text-coloured halo grown around the clip) is removed so the real app matches
-    // Suhina and the mock; the current clip is still marked by its outline (paint_outline,
-    // called by the row painter after every clip).
+    // FLM draws no halo behind a selected clip: the selection is the 1 pt inside outline below.
+    // Honeydew's old current-frame glow (a faint text-coloured halo grown around the clip) is
+    // removed so the real app matches the mock; the current clip is still marked by its outline
+    // (paint_outline, called by the row painter after every clip).
     let body = painter.with_clip_rect(painter.clip_rect().intersect(b));
-    let (body_color, strip, ink, name_ink) = clip_colours(channel, look, theme);
-    // The readable ink on the body: the grid, the loop seams and the take/link marks mix toward it,
-    // while the notes and the waveform take the track colour (`ink`) itself.
+    let (body_color, note_ink, wave_ink_c, name_ink) = clip_colours(channel, look, theme);
+    // The readable ink on the body: the loop seams and the take/link marks mix toward it, while
+    // the notes, the automation and the waveform take the dark FLM inks themselves.
     let readable = ink_on(body_color, theme);
-    // Suhina's clip shape: a plain sharp-cornered rectangle — no rounded corners, no name bar, no
-    // leading edge — in the neutral body colour, with a 2 pt strip in the track colour across its top
-    // edge. The name sits directly on the body.
+    // FLM's clip shape: a plain sharp-cornered rectangle — no rounded corners, no name bar, no
+    // leading edge, no top strip — in the track colour, full and opaque. The opaque body covers
+    // the background grid: no grid line is drawn through the body (the grid underneath is painted
+    // by the timeline, below the clips, and the body hides it). The name sits directly on the body.
     body.rect_filled(b, 0.0, body_color.to_color32());
-    body.rect_filled(
-        Rect::from_x_y_ranges(b.left()..=b.right(), b.top()..=b.top() + STRIP_H),
-        0.0,
-        strip.to_color32(),
-    );
-    // The grid shows through the body, under the waveform: lines only at the adaptive grid's positions
-    // (the background's law: coarsen the step until the lines are at least 8 pt apart). Every line is
-    // 1.0 pt; bar lines (at the numbered bars) are 20 % of the ink, the rest 10 % — major/minor
-    // differ by ink strength only, no longer by thickness. The name and the content draw over them.
-    // The grid runs through the body below the name, not below a name bar.
-    let grid_top = b.top() + NAME_TOP_H;
-    let (beat_ink, bar_ink) = (mix(body_color, readable, 0.1), mix(body_color, readable, 0.2));
-    let bar_ticks = f64::from(bar_beats) * f64::from(PPQ);
-    let mut step = f64::from(PPQ);
-    while step * f64::from(axis.beat_w) < 8.0 && step < 1e9 {
-        step *= 2.0;
-    }
-    let first = (axis.tick(b.left()) / step).ceil() as i64;
-    let last = (axis.tick(b.right()) / step).floor() as i64;
-    for k in first..=last {
-        let tick = k as f64 * step;
-        let x = axis.x(tick).round() + 0.5;
-        if x <= b.left() + 1.0 || x >= b.right() - 1.0 {
-            continue;
-        }
-        let on_bar = tick % bar_ticks == 0.0;
-        body.vline(
-            x,
-            grid_top..=b.bottom(),
-            Stroke::new(1.0, if on_bar { bar_ink } else { beat_ink }.to_color32()),
-        );
-    }
     let left = (b.left() + NAME_LEFT_PT).max(painter.clip_rect().left());
     // A clip turned off itself (clip.muted) carries a mute mark before its name: a 9 pt ring
     // crossed by a slash, in the name's ink, centred on the name line; the name then starts 13 pt
@@ -2477,8 +2449,8 @@ fn paint_clip(
     );
     if name.width() > 0.0 {
         // One size for all text (Camila): the clip name is always 12 pt, truncated with an
-        // ellipsis where it does not fit, never shrunk to fit. The name is in `text.value`
-        // (#DAD6D0 on theme 9).
+        // ellipsis where it does not fit, never shrunk to fit. The name is in the body's readable
+        // ink ([`ink_on`]) — near-black on a saturated body, so it reads on any track colour.
         let font = m.font_id(FontSize::Pt12);
         let label = clip_name(channel, lane, clip);
         truncated(
@@ -2537,16 +2509,21 @@ fn paint_clip(
             b.top() + NAME_TOP_H..=b.bottom() - 3.0,
         );
         let steps = lane.kind == LaneKind::Drums && lane.grid == DrumGrid::Steps;
-        // Every repeat draws alike, at full ink: Suhina's paint_clip has no dimming of the non-picked
-        // repeats. The content ink (notes + waveform) is the track colour, full strength — Suhina
-        // draws clip marks in the full track colour. A muted clip's content steps back toward the
-        // body (60 %).
+        // Every repeat draws alike, at full ink: there is no dimming of the non-picked repeats.
+        // The content inks are FLM's dark ones, full strength — the notes and the automation in
+        // [`NOTE_INK`], the waveform in [`WAVE_INK`]. A muted clip's content steps back toward
+        // the body (60 %).
         let content_ink = if look.dimmed {
-            mix(body_color, ink, 0.6)
+            mix(body_color, note_ink, 0.6)
         } else {
-            ink
+            note_ink
         };
-        let wave_ink = content_ink.to_color32();
+        let wave_ink = if look.dimmed {
+            mix(body_color, wave_ink_c, 0.6)
+        } else {
+            wave_ink_c
+        }
+        .to_color32();
         // The content only draws where the clip is tall enough for a name plus content (the area's height
         // positive): a very short clip shows just its name, and the waveform's lanes must never get a
         // degenerate (negative-height) area. The selected outline below still draws for short clips.
@@ -2564,11 +2541,11 @@ fn paint_clip(
                 }
                 let span = Rect::from_x_y_ranges(x(run.start)..=x(run.end), seen.y_range());
                 let painter = body.with_clip_rect(seen.intersect(span));
-                // Notes in the content ink (Suhina's paint_clip): the track colour, flat, since
-                // Suhina grades velocity only for ARA notes, which Honeydew has none of.
-                let note_ink = |_velocity: u8| content_ink.to_color32();
-                notes(&painter, clip, steps, area, axis, note_ink, m);
-                automation(&painter, clip, area, axis, ink.to_color32(), m);
+                // Notes in the content ink (FLM): the dark [`NOTE_INK`], flat, whatever the
+                // velocity — Honeydew grades velocity only for ARA notes, which it has none of.
+                let note_fill = |_velocity: u8| content_ink.to_color32();
+                notes(&painter, clip, steps, area, axis, note_fill, m);
+                automation(&painter, clip, area, axis, content_ink.to_color32(), m);
                 if let Some(wave) = wave {
                     waveform(&painter, clip, wave, area, axis, wave_ink, m);
                 }
@@ -2585,7 +2562,7 @@ fn paint_clip(
         }
     }
     // A selected clip's outline: a 1 pt stroke inside its own edge, in `text.primary` #ECE8E1
-    // (Suhina's paint_clip, drawn after the fades so it lies over the content).
+    // (drawn after the fades so it lies over the content).
     // Square corners, even though the body is rounded.
     if look.current {
         body.rect_stroke(
@@ -2650,14 +2627,14 @@ pub(crate) fn ink_on(body: Rgba, theme: &Theme) -> Rgba {
     theme.colors.text_on(body)
 }
 
-/// A clip's colours on `theme` ([`paint_clip`]'s law): the body, the top strip, the content ink and
-/// the name ink. Suhina's arrangement spec (MUSE-PACK `areas/arrangement.md`, Camila's choice
-/// 2026-12-07): the body is neutral — `control.background` (#343330 on theme 9), or
-/// `control.activeBackground` (#4B4A46) while the current clip — never the channel colour. This
-/// replaces both the FLM full-colour body (82 % / 94 % Own mode) and Suhina's default Theme mode
-/// (the lavender `selection_background`, #DBDAFF). The strip and the content ink (notes, waveform)
-/// are the channel colour; the name is `text.value` (#DAD6D0). A muted clip's body is the base
-/// sheet's muted grey: #A9A6A0, or #BDBAB4 while selected.
+/// A clip's colours on `theme` ([`paint_clip`]'s law): the body, the note ink, the waveform ink and
+/// the name ink. FLM (Camila's choice 2026-12-07, reversing the neutral body of 2026-12-07 18:02):
+/// the body is the channel colour itself, full and 100 % opaque — never the neutral
+/// `control.background` (#343330) and never `control.activeBackground` (#4B4A46) while the current
+/// clip. The notes are the dark [`NOTE_INK`] ((31, 11, 14)), the waveform the dark [`WAVE_INK`]
+/// ((22, 53, 56)), both measured from Camila's FLM reference; the name is the body's readable ink
+/// ([`ink_on`], near-black on a saturated body). A muted clip's body is the base sheet's muted grey:
+/// #A9A6A0, or #BDBAB4 while selected.
 fn clip_colours(channel: &Channel, look: Look, theme: &Theme) -> (Rgba, Rgba, Rgba, Rgba) {
     let color = channel_color(channel.hue, theme);
     let body = if look.dimmed {
@@ -2666,12 +2643,10 @@ fn clip_colours(channel: &Channel, look: Look, theme: &Theme) -> (Rgba, Rgba, Rg
         } else {
             MUTED_BODY
         }
-    } else if look.current {
-        theme.colors.control_active
     } else {
-        theme.colors.control_fill
+        color
     };
-    (body, color, color, theme.colors.text_value)
+    (body, NOTE_INK, WAVE_INK, ink_on(body, theme))
 }
 
 /// Honeydew change (#187): over an audio clip whose stretch still renders, in its clip box `b` at `t` seconds, the
@@ -2957,12 +2932,12 @@ pub(crate) fn sample(stops: &[Rgba; 3], t: f32) -> Rgba {
 }
 
 /// The notes (or drum hits, keyed by pad) the clip plays where the painter's clip rect reaches, every loop pass, as
-/// lines 2 pt tall ([`NOTE_H`], Suhina's 2 px lines in the track colour) in `area`: the used pitches only, packed with no gaps for empty ones, the lowest at
-/// the bottom, a key's line centred on its pitch row (Suhina's paint_clip: the row's centre is
-/// (row + 0.5) / rows down the area, the line spanning NOTE_H / 2 either side of it), from the note's start,
+/// blocks [`NOTE_H`] tall (FLM: tall dark blocks, ~5 % of the clip's height) in `area`: the used pitches only, packed with no gaps for empty ones, the lowest at
+/// the bottom, a key's block centred on its pitch row (the row's centre is
+/// (row + 0.5) / rows down the area, the block spanning NOTE_H / 2 either side of it), from the note's start,
 /// (its length·beat width − 1) pt wide, at least 1 pt (in a step-sequencer drum lane, `steps`, max(2t, a quarter
 /// beat)) and cut at its repeat's end, in the `ink` of its velocity. Too crowded to read (the area's height over the
-/// row count under [`NOTE_MIN_ROW_H`], so the 2 pt lines would crowd), no notes draw at all.
+/// row count under [`NOTE_MIN_ROW_H`], so the [`NOTE_H`] blocks would crowd), no notes draw at all.
 fn notes(
     painter: &Painter,
     clip: &Clip,
@@ -3040,8 +3015,8 @@ fn notes(
             continue;
         }
         *reach = right;
-        // Suhina's paint_clip: a note is centred on its pitch row — the row's centre is
-        // (row + 0.5) / rows down the area, and the line spans NOTE_H / 2 either side of it.
+        // FLM: a note is centred on its pitch row — the row's centre is
+        // (row + 0.5) / rows down the area, and the block spans NOTE_H / 2 either side of it.
         let y = m.floor_px(
             area.bottom() - (row as f32 + 0.5) / row_count as f32 * area.height() - NOTE_H / 2.0,
         );
@@ -5104,7 +5079,7 @@ mod tests {
     type Paths = Vec<(Vec<Pos2>, Color32)>;
 
     /// The test clips' track row less the device pixel of gap under it, Y_r 100 and Y_{r+1} 164: at ppp 1 (U 32,
-    /// t 2) the clip box spans y 101 ..= 161, the name bar 101 ..= 123 and the miniature 123 ..= 149.
+    /// t 2) the clip box spans y 101 ..= 161, the name 104 ..= 116 and the content 117 ..= 158.
     const TRACK: Rect = Rect {
         min: pos2(0.0, 100.0),
         max: pos2(2000.0, 163.0),
@@ -5347,7 +5322,7 @@ mod tests {
     }
 
     #[test]
-    fn the_body_is_the_channel_colour_at_82_over_module_fill_with_a_name_bar_and_a_leading_edge() {
+    fn the_body_is_the_channel_colour_full_and_opaque_with_no_strip_name_bar_or_leading_edge() {
         let theme = theme_by_id(0);
         let (shapes, b) = paint_all(&notes_lane(4.0), None, Look::default(), &theme, ALL, AXIS);
         let fills: Vec<(Rect, Color32)> = (shapes.iter())
@@ -5357,31 +5332,20 @@ mod tests {
             })
             .collect();
         let color = channel_color(synth().channels[1].hue, &theme);
-        let body_c = mix(theme.colors.module_fill, color, 0.82);
-        let ink_c = ink_on(body_c, &theme);
-        // The frame, then the body, the 22 pt name bar a hair off it, its divider, and the 3 px leading edge.
-        assert_eq!(fills[1], (b, body_c.to_color32()));
-        assert_eq!(
-            fills[2],
-            (
-                Rect::from_x_y_ranges(b.x_range(), b.top()..=b.top() + 22.0),
-                mix(body_c, ink_c, 0.045).to_color32()
-            )
-        );
-        assert_eq!(
-            fills[4],
-            (
-                Rect::from_x_y_ranges(b.left()..=b.left() + 3.0, b.y_range()),
-                mix(body_c, ink_c, 0.5).to_color32()
-            )
-        );
-        // Past the frame, body, bar, divider and edge, every fill is a note below the name bar.
-        let bar = b.top() + 22.0;
-        assert!(fills.len() > 5);
+        // FLM: the body is the track colour itself, full and opaque — no neutral body, no 2 pt
+        // strip across the top, no name bar, no leading edge. The body is the first fill.
+        assert_eq!(fills[0], (b, color.to_color32()));
+        // Past the body, every fill is a note below the name (16 pt): 2.7 pt dark blocks.
+        assert!(fills.len() > 1);
         assert!(
-            fills[5..].iter().all(|(r, _)| r.top() >= bar),
+            fills[1..]
+                .iter()
+                .all(|(r, _)| r.top() >= b.top() + NAME_TOP_H && r.height() == NOTE_H),
             "{fills:?}"
         );
+        // The name is in the body's readable ink, near-black on the saturated body.
+        let (_, texts, _) = painted(&notes_lane(4.0));
+        assert_eq!(texts[0].1, ink_on(color, &theme).to_color32());
     }
 
     /// The name [`paint_clip`] writes on an automation clip labelled `label`, shown `visible` beats on a grid from x
@@ -5418,28 +5382,28 @@ mod tests {
     }
 
     #[test]
-    fn the_name_is_12_pt_in_the_body_ink_in_its_name_bar_7_pt_in_with_a_middle_ellipsis()
+    fn the_name_is_12_pt_in_the_body_ink_directly_on_the_body_4_pt_in_with_a_middle_ellipsis()
     {
         let m = m1();
         let theme = theme_by_id(0);
         let color = channel_color(synth().channels[1].hue, &theme);
-        let body_c = mix(theme.colors.module_fill, color, 0.82);
-        let ink_c = ink_on(body_c, &theme);
-        // 12 pt, 7 pt in, centred in the 22 pt name bar (101 ..= 123), 3 pt from its top and bottom.
+        let ink_c = ink_on(color, &theme);
+        // 12 pt, 4 pt in, centred in the name rect (104 ..= 116 at ppp 1: 3 pt from the clip box's
+        // top, 12 pt of text, 1 pt gap to the content).
         let (text, at, color, font) = name("Drive : Distortion", 8.0, 0.0).unwrap();
         assert_eq!(text, "Drive : Distortion");
         assert_eq!(
             (color, font),
             (ink_c.to_color32(), m.font_id(FontSize::Pt12))
         );
-        assert_eq!(at.left(), 107.0);
-        assert!((at.center().y - 112.0).abs() < 0.01, "{at:?}");
-        // At ppp 2 the 7 pt are 3.5 points, from y0 = 100.5.
+        assert_eq!(at.left(), 104.0);
+        assert!((at.center().y - 110.0).abs() < 0.01, "{at:?}");
+        // At ppp 2 the 4 pt are 4 points, from y0 = 100.5.
         let m2 = Metrics::from_pixels_per_point(2.0, DEFAULT_UI_SCALE);
         let (_, at, _, font) = name_at("Drive : Distortion", 8.0, 0.0, &m2).unwrap();
-        assert_eq!((at.left(), font), (103.5, m2.font_id(FontSize::Pt12)));
-        assert!((at.center().y - 111.5).abs() < 0.01, "{at:?}");
-        // Too long for x0 + 5 px … x1 − 2 px (8 beats: 249 px): a middle ellipsis keeping the last 5 characters.
+        assert_eq!((at.left(), font), (104.0, m2.font_id(FontSize::Pt12)));
+        assert!((at.center().y - 109.5).abs() < 0.01, "{at:?}");
+        // Too long for x0 + 4 px … x1 − 5 px (8 beats: 249 px): a middle ellipsis keeping the last 5 characters.
         let long = "Cutoff Frequency : Analog Filter Bank";
         let (text, ..) = name(long, 8.0, 0.0).unwrap();
         let (head, tail) = text.split_once("...").expect(&text);
@@ -5447,67 +5411,89 @@ mod tests {
         assert!(long.starts_with(head) && head.len() > 5, "{text}");
         // Scrolled out to the left: from the grid's left edge.
         assert_eq!(name("Level", 8.0, 150.0).unwrap().1.left(), 150.0);
-        // No room (6 px: x1 − 2 < x0 + 5): no name.
+        // No room (6 px: x1 − 5 < x0 + 4): no name.
         assert_eq!(name("Level", 6.0 / 32.0, 0.0), None);
     }
 
     #[test]
-    fn each_loop_repeat_from_the_second_has_a_background_triangle_down_at_its_start() {
+    fn each_loop_repeat_from_the_second_has_a_1_pt_vertical_seam_at_its_start() {
         // A 2-beat loop shown 6 beats from 2.5 beats into its content: o = 0.5 beat (wrapped), so repeats 0 … ⌈6.5 / 2⌉
-        // − 1 = 3 start at x 84, 148, 212 and 276; T = the name bar's bottom = 123, 2t = 4.
+        // − 1 = 3 start at x 84, 148, 212 and 276; each repeat from the second has a 1 pt vertical seam the full
+        // height of the clip at its start (no background triangles), and no grid lines run through the body.
         let mut lane = Lane::new(LaneKind::Notes);
         let clip = lane.add_clip(0, 2.0);
         (clip.visible_len_beats, clip.offset_beats) = (6.0, 2.5);
-        let bg = theme_by_id(0).colors.background.to_color32();
-        let tri = |x: f32| {
-            let points = vec![pos2(x - 4.0, 123.0), pos2(x + 4.0, 123.0), pos2(x, 127.0)];
-            (points, bg)
-        };
-        assert_eq!(painted(&lane).2, [tri(148.0), tri(212.0), tri(276.0)]);
-        // One repeat: none.
-        lane.clips[0].visible_len_beats = 1.5;
+        let (shapes, b) = paint_all(&lane, None, Look::default(), &theme_by_id(0), ALL, AXIS);
+        let segments: Vec<[Pos2; 2]> = (shapes.iter())
+            .filter_map(|s| match s {
+                egui::Shape::LineSegment { points, .. } => Some(*points),
+                _ => None,
+            })
+            .collect();
+        let seam = |x: f32| [pos2(x, b.top()), pos2(x, b.bottom())];
+        assert_eq!(
+            segments,
+            [148.0, 212.0, 276.0].map(seam),
+            "{segments:?}"
+        );
+        // No triangle paths.
         assert!(painted(&lane).2.is_empty());
+        // One repeat: no seams.
+        lane.clips[0].visible_len_beats = 1.5;
+        let (shapes, _) = paint_all(&lane, None, Look::default(), &theme_by_id(0), ALL, AXIS);
+        assert!(
+            (shapes.iter()).all(|s| !matches!(s, egui::Shape::LineSegment { .. })),
+            "{shapes:?}"
+        );
     }
 
     #[test]
     fn a_dimmed_repeat_draws_its_miniature_stepped_back_toward_the_body_and_nothing_else_differently() {
-        // The notes of two repeats (x 100 … 228 … 356), flat in the body's readable ink whatever their
-        // velocity; the body and name as they are.
+        // The notes of two repeats (x 100 … 228 … 356), flat in the dark FLM note ink whatever their
+        // velocity; the body and name as they are. The body is the full track colour; a dimmed clip's
+        // body is the muted grey.
         let lane = notes_lane(8.0);
         let theme = theme_by_id(0);
         let color = channel_color(synth().channels[1].hue, &theme);
-        let body_c = mix(theme.colors.module_fill, color, 0.82);
-        let ink_c = ink_on(body_c, &theme);
-        let bright = ink_c.to_color32();
-        let low = mix(body_c, ink_c, 0.6).to_color32();
+        let bright = NOTE_INK.to_color32();
+        let low = mix(MUTED_BODY, NOTE_INK, 0.6).to_color32();
         let inks = |look: Look| {
             let (fills, texts, _) = painted_with(&lane, None, look);
-            let inks: Vec<Color32> = fills[4..].iter().map(|f| f.1).collect();
+            let inks: Vec<Color32> = fills[1..].iter().map(|f| f.1).collect();
             (fills[0], texts, inks)
         };
         let (body, texts, all) = inks(Look::default());
+        assert_eq!(body, (painted(&lane).0[0].0, color.to_color32()));
+        assert_eq!(texts[0].1, ink_on(color, &theme).to_color32());
         assert_eq!(all, vec![bright; 6]);
-        // Every repeat (a muted clip, or another while Preview plays): stop 0 whatever the velocity.
+        // Every repeat of a dimmed clip (a muted clip, or another while Preview plays): the notes step
+        // back toward the muted body, whatever the velocity; the body is the muted grey and the name
+        // its readable ink.
         let dimmed = Look {
             dimmed: true,
             ..Look::default()
         };
-        assert_eq!(inks(dimmed), (body, texts.clone(), vec![low; 6]));
-        // Selected with its handles on repeat 1, or on repeat 0: the other one.
+        let (dim_body, dim_texts, dim_all) = inks(dimmed);
+        assert_eq!(dim_body.1, MUTED_BODY.to_color32());
+        assert_eq!(dim_texts[0].1, ink_on(MUTED_BODY, &theme).to_color32());
+        assert_eq!(dim_all, vec![low; 6]);
+        // Selected with its handles on repeat 1, or on repeat 0: every repeat still draws alike at full
+        // ink — there is no dimming of the non-picked repeats.
         let picked = |i| Look {
             picked: Some(i),
             ..Look::default()
         };
-        assert_eq!(inks(picked(1)).2, [vec![low; 3], vec![bright; 3]].concat());
-        assert_eq!(inks(picked(0)).2, [vec![bright; 3], vec![low; 3]].concat());
+        assert_eq!(inks(picked(1)).2, vec![bright; 6]);
+        assert_eq!(inks(picked(0)).2, vec![bright; 6]);
         assert_eq!(inks(picked(1)).0, body);
     }
 
     #[test]
-    fn a_notes_bar_is_t_tall_at_its_key_over_the_span_plus_2_from_its_start_cut_at_its_repeats_end()
+    fn a_notes_block_is_2_7_pt_tall_dark_at_its_key_over_the_span_minus_1_from_its_start_cut_at_its_repeats_end()
     {
-        // Keys 60 … 64 in the 26 px miniature (123 ..= 149): p = 26 / 6, y = ⌊149 − 2 − (key − 59)·p⌋. Widths:
-        // half a beat (16 px), a tick (2 px at least), and two beats from beat 3, cut at the loop's end (beat 4).
+        // Keys 60, 62, 64 in the 41 px content area (117 ..= 158): the rows are 41 / 3, y = ⌊158 −
+        // (row + 0.5)·41 / 3 − 1.35⌋. Widths: half a beat (15 px), a tick (1 px at least), and two beats
+        // from beat 3, cut at the loop's end (beat 4). The blocks are the dark FLM note ink.
         let mut lane = Lane::new(LaneKind::Notes);
         let clip = lane.add_clip(0, 4.0);
         clip.visible_len_beats = 8.0;
@@ -5521,18 +5507,26 @@ mod tests {
         };
         clip.events = vec![note(0, 0.5, 60), note(128, 0.001, 64), note(384, 2.0, 62)];
         let bars = |x: f32| {
-            [(0.0, 16.0, 142.0), (32.0, 2.0, 125.0), (96.0, 32.0, 134.0)]
-                .map(|(dx, w, y)| Rect::from_min_size(pos2(x + dx, y), vec2(w, 2.0)))
+            [(0.0, 15.0, 149.0), (32.0, 1.0, 122.0), (96.0, 32.0, 136.0)]
+                .map(|(dx, w, y)| Rect::from_min_size(pos2(x + dx, y), vec2(w, NOTE_H)))
         };
         let want = [bars(100.0), bars(228.0)].concat();
-        let got: Vec<Rect> = painted(&lane).0[4..].iter().map(|f| f.0).collect();
+        let got: Vec<Rect> = painted(&lane).0[1..].iter().map(|f| f.0).collect();
         assert_eq!(got, want);
+        assert!(
+            painted(&lane)
+                .0[1..]
+                .iter()
+                .all(|f| f.1 == NOTE_INK.to_color32()),
+            "{:?}",
+            painted(&lane).0
+        );
     }
 
     #[test]
     fn a_step_lanes_hits_are_2t_or_a_quarter_beat_wide_keyed_by_pad_and_a_free_grids_by_length() {
-        // Pads 0 and 2: p = 26 / 4, y = ⌊147 − (pad + 1)·p⌋. A step lane draws max(2t, ¼ beat): 8 px at 32 points
-        // a beat, 4 px (2t) at 8. Only the drum bars are 2.0 tall (the name bar is 22, the divider 1 px, the edge 60).
+        // Pads 0 and 2: the rows are 41 / 2, y = ⌊158 − (pad-row + 0.5)·41 / 2 − 1.35⌋. A step lane draws max(2t, ¼ beat): 8 px at 32 points
+        // a beat, 4 px (2t) at 8. Only the drum blocks are NOTE_H tall (the body is the full track colour).
         let mut lane = Lane::new(LaneKind::Drums);
         let clip = lane.add_clip(0, 4.0);
         let hit = |pos, pad| Event::Drum {
@@ -5555,7 +5549,7 @@ mod tests {
             (shapes.into_iter())
                 .filter_map(|s| match s {
                     egui::Shape::Rect(r)
-                        if r.rect.height() == 2.0 && b.contains_rect(r.rect) =>
+                        if r.rect.height() == NOTE_H && b.contains_rect(r.rect) =>
                     {
                         Some(r.rect)
                     }
@@ -5563,21 +5557,21 @@ mod tests {
                 })
                 .collect()
         };
-        let bar = |x: f32, y: f32, w: f32| Rect::from_min_size(pos2(x, y), vec2(w, 2.0));
+        let bar = |x: f32, y: f32, w: f32| Rect::from_min_size(pos2(x, y), vec2(w, NOTE_H));
         assert_eq!(lane.grid, DrumGrid::Steps);
         assert_eq!(
             bars(&lane, 32.0),
-            [bar(100.0, 140.0, 8.0), bar(132.0, 127.0, 8.0)]
+            [bar(100.0, 146.0, 8.0), bar(132.0, 125.0, 8.0)]
         );
         assert_eq!(
             bars(&lane, 8.0),
-            [bar(100.0, 140.0, 4.0), bar(108.0, 127.0, 4.0)]
+            [bar(100.0, 146.0, 4.0), bar(108.0, 125.0, 4.0)]
         );
-        // A free-grid lane: its length, at least 2 px.
+        // A free-grid lane: its length, at least 1 px.
         lane.grid = DrumGrid::Notes;
         assert_eq!(
             bars(&lane, 32.0),
-            [bar(100.0, 140.0, 2.0), bar(132.0, 127.0, 2.0)]
+            [bar(100.0, 146.0, 1.0), bar(132.0, 125.0, 1.0)]
         );
     }
 
@@ -5732,9 +5726,9 @@ mod tests {
             miniature_fills(clip.clone(), area, area, axis, m).map(|f| f.len()),
             Some(0)
         );
-        // Nor repeats: no triangles, no notes — only the body, its name bar, its divider and its leading edge.
+        // Nor repeats: no seams, no notes — only the body.
         let (fills, _, paths) = painted(&lane);
-        assert_eq!((fills.len(), paths.len()), (4, 0));
+        assert_eq!((fills.len(), paths.len()), (1, 0));
         // A loop under a tick is no loop: nothing to unlink.
         let clip = &mut lane.clips[0];
         clip.loop_len_beats = 1e-9;
@@ -5742,13 +5736,12 @@ mod tests {
     }
 
     #[test]
-    fn an_audio_clip_is_named_after_its_sample_and_draws_its_waveform_a_column_a_pixel_in_its_body_ink() {
-        // The clip's name is the file's; the audio editor's waveform routine over the miniature (123 ..= 149), in
-        // the body's readable ink, stepped back when dimmed. 64 frames a beat, 32 points a beat: two frames a column.
+    fn an_audio_clip_is_named_after_its_sample_and_draws_its_waveform_a_column_a_pixel_in_the_dark_wave_ink() {
+        // The clip's name is the file's; the audio editor's waveform routine over the content area (117 ..= 158), in
+        // the dark FLM waveform ink, stepped back when dimmed. 64 frames a beat, 32 points a beat: two frames a column.
         let theme = theme_by_id(0);
         let color = channel_color(synth().channels[1].hue, &theme);
-        let body_c = mix(theme.colors.module_fill, color, 0.82);
-        let ink_c = ink_on(body_c, &theme);
+        let name_ink = ink_on(color, &theme);
         let mut lane = Lane::new(LaneKind::Audio);
         lane.add_clip(0, 2.0).file.sample = Some(Box::new(crate::song::SamplerSlot {
             name: "Loop 01".into(),
@@ -5784,7 +5777,7 @@ mod tests {
                 .collect();
             (cols, texts)
         };
-        let area = Rect::from_x_y_ranges(0.0..=1.0, 101.0 + 22.0..=149.0);
+        let area = Rect::from_x_y_ranges(0.0..=1.0, 117.0..=158.0);
         let [(centre, scale)] = wave_rows(area, false)[..] else {
             panic!()
         };
@@ -5795,7 +5788,7 @@ mod tests {
                 audio_editor::column_span(-0.25, 0.25, centre, scale, 1.0),
             )
         };
-        let ink = ink_c.to_color32();
+        let ink = WAVE_INK.to_color32();
         let plain = Look::default();
         // 64 columns, x 100 … 163.
         let (cols, _) = columns(&lane, false, plain, ink);
@@ -5819,24 +5812,23 @@ mod tests {
         let (cols, texts) = columns(&lane, false, plain, ink);
         assert_eq!(
             texts,
-            [("Loop 01".to_owned(), ink_c.to_color32())]
+            [("Loop 01".to_owned(), name_ink.to_color32())]
         );
         assert_eq!(cols.len(), 128);
         assert_eq!(
             (cols[63], cols[64], cols[96]),
             (soft(163.0), loud(164.0), soft(196.0))
         );
-        // Dimmed: stepped back toward the body.
+        // Dimmed: stepped back toward the muted body.
         let dimmed = Look {
             dimmed: true,
             ..plain
         };
-        let (cols, _) = columns(&lane, false, dimmed, mix(body_c, ink_c, 0.6).to_color32());
+        let (cols, _) = columns(&lane, false, dimmed, mix(MUTED_BODY, WAVE_INK, 0.6).to_color32());
         assert_eq!(cols.len(), 128);
-        // No sample to draw: the name alone; no name: the channel's. The body, its name bar, its divider and its
-        // leading edge still paint.
+        // No sample to draw: the name alone; no name: the channel's. Only the body still paints.
         let (fills, texts, _) = painted(&lane);
-        assert_eq!((fills.len(), texts.len()), (4, 1));
+        assert_eq!((fills.len(), texts.len()), (1, 1));
         lane.clips[0].file.sample = None;
         assert_eq!(painted(&lane).1[0].0, synth().channels[1].name);
     }
@@ -5864,15 +5856,12 @@ mod tests {
         };
         let mut lane = Lane::new(LaneKind::Audio);
         lane.add_clip(0, 2.0).file.sample = Some(Box::default());
-        let theme = theme_by_id(0);
-        let color = channel_color(synth().channels[1].hue, &theme);
-        let body_c = mix(theme.colors.module_fill, color, 0.82);
-        let ink = ink_on(body_c, &theme).to_color32();
+        let ink = WAVE_INK.to_color32();
         let quads = wave_quads(&lane, (&source, wave), Look::default());
         let cols: Vec<_> = (quads.iter().filter(|f| f.1 == ink))
             .map(|(r, _)| r.y_range())
             .collect();
-        let area = Rect::from_x_y_ranges(0.0..=1.0, 101.0 + 22.0..=149.0);
+        let area = Rect::from_x_y_ranges(0.0..=1.0, 117.0..=158.0);
         let (centre, scale) = wave_rows(area, false)[0];
         assert_eq!(
             cols,
@@ -5904,30 +5893,31 @@ mod tests {
         let (fills, texts, _) = painted(&lane);
         let theme = theme_by_id(0);
         let color = channel_color(synth().channels[1].hue, &theme);
-        let body_c = mix(theme.colors.module_fill, color, 0.82);
-        let ink_c = ink_on(body_c, &theme);
         assert_eq!(
             texts,
-            [("Drive : Distortion".to_owned(), ink_c.to_color32())]
+            [(
+                "Drive : Distortion".to_owned(),
+                ink_on(color, &theme).to_color32()
+            )]
         );
-        // In the miniature (123 ..= 149, 26 tall), a value v's box runs from 149 − 1 − ⌊26·v⌋ down to 149: from
-        // each point to the next, the last a pixel wide; each pass from its start. In the body's readable ink.
-        let ink = ink_c.to_color32();
+        // In the content area (117 ..= 158, 41 tall), a value v's box runs from 158 − 1 − ⌊41·v⌋ down to 158: from
+        // each point to the next, the last a pixel wide; each pass from its start. In the dark FLM note ink.
+        let ink = NOTE_INK.to_color32();
         let boxes = |x: f32| {
-            [(0.0, 64.0, 148.0), (64.0, 96.0, 122.0), (96.0, 97.0, 135.0)]
-                .map(|(a, b, top)| (Rect::from_x_y_ranges(x + a..=x + b, top..=149.0), ink))
+            [(0.0, 64.0, 157.0), (64.0, 96.0, 116.0), (96.0, 97.0, 137.0)]
+                .map(|(a, b, top)| (Rect::from_x_y_ranges(x + a..=x + b, top..=158.0), ink))
         };
-        assert_eq!(fills[4..], [boxes(100.0), boxes(228.0)].concat());
-        // Dimmed: the same area stepped back toward the body.
+        assert_eq!(fills[1..], [boxes(100.0), boxes(228.0)].concat());
+        // Dimmed: the same area stepped back toward the muted body.
         let dimmed = Look {
             dimmed: true,
             ..Look::default()
         };
         let (fills, ..) = painted_with(&lane, None, dimmed);
         assert!(
-            fills[4..]
+            fills[1..]
                 .iter()
-                .all(|f| f.1 == mix(body_c, ink_c, 0.6).to_color32())
+                .all(|f| f.1 == mix(MUTED_BODY, NOTE_INK, 0.6).to_color32())
         );
     }
 
