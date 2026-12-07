@@ -320,8 +320,12 @@ pub fn show(
                     let c = control("", 0.0);
                     widgets::pill_toggle(&mut ui, cx, &c, inverted, &mut params[2], none).changed()
                 }
-                SOLO => widgets::text_toggle(&mut ui, cx, &control("Solo", 0.0), &mut params[3])
-                    .changed(),
+                // The mixer's Solo is a text toggle; like every other label it is 12 pt
+                // (Camila's one-size rule), not the 8 pt the default `Control` gives it.
+                SOLO => {
+                    let c = Control { label_font: FontSize::Pt12, ..control("Solo", 0.0) };
+                    widgets::text_toggle(&mut ui, cx, &c, &mut params[3]).changed()
+                }
                 UNSOLO => {
                     unsolo |= unsolo_button(&mut ui, cx, id, r, soloed);
                     continue;
@@ -1487,13 +1491,13 @@ mod tests {
     }
 
     #[test]
-    fn solo_is_an_8_pt_text_toggle_dim_until_on() {
+    fn solo_is_a_12_pt_text_toggle_dim_until_on() {
         let mut rig = Rig::new(1);
         let theme = theme_by_id(0);
         let solo = rig.part(1, SOLO);
         let text = theme.colors.text.to_color32();
         let size = Metrics::from_pixels_per_point(1.0, DEFAULT_UI_SCALE)
-            .font_id(FontSize::Pt8)
+            .font_id(FontSize::Pt12)
             .size;
         let dim = text.gamma_multiply(0.25);
         // Off: dim `Solo`, and no pill.

@@ -1,10 +1,11 @@
 //! The mixer fader: the vertical slider's track and fill with a rectangular cap instead of the round thumb, and two
 //! unity-gain ticks.
 
-use eframe::egui::{Rect, Response, Ui, pos2, vec2};
+use eframe::egui::{Pos2, Rect, Response, Shape, Stroke, Ui, pos2, vec2};
 
 use super::slider::{HALO, HALO_PX, fill, point, track};
 use super::{Control, Law, drag_control, hovered};
+use crate::theme::Rgba;
 use crate::ui::UiCtx;
 
 /// The level value at unity gain, where the ticks sit (14.688 % of the track from the top).
@@ -21,12 +22,11 @@ struct Parts {
     fill: Rect,
     /// Left and right of the track at the unity value: 0.5 U × 2 px, `menuFill`.
     ticks: [Rect; 2],
-    /// `moduleFill`, 1.25 U wide, 1.875 U tall (0.625 U on a short fader), centred on the value.
+    /// The cap, 1.25 U wide, 1.875 U tall (0.625 U on a short fader), centred on the value.
     cap: Rect,
-    /// The cap inset 2 px, channel colour.
-    cap_inner: Rect,
-    /// 2 px across the cap's middle, inset 4 px from its sides, `menuFill`.
-    cap_line: Rect,
+    /// The cap's centre marker: (cap width − 4 pt) × 5 pt, centred on the cap; its centre, not its
+    /// edges, indicates the gain (Suhina's `fader_cap`).
+    cap_marker: Rect,
 }
 
 /// The fader's parts in `rect` at value `v`; `t` and `u` in points, `px` is one device pixel in points.
@@ -47,8 +47,7 @@ fn parts(rect: Rect, v: f32, t: f32, u: f32, px: f32) -> Parts {
         fill: fill(track, false, v, false),
         ticks: [tick(track.left() - 0.5 * u), tick(track.right())],
         cap,
-        cap_inner: cap.shrink(2.0 * px),
-        cap_line: Rect::from_center_size(cap.center(), vec2(cap.width() - 8.0 * px, 2.0 * px)),
+        cap_marker: Rect::from_center_size(cap.center(), vec2(cap.width() - 4.0, 5.0)),
     }
 }
 
@@ -95,9 +94,53 @@ pub fn fader(
     for tick in p.ticks {
         painter.rect_filled(tick, 0.0, menu_fill);
     }
-    painter.rect_filled(p.cap, 0.0, colors.module_fill.to_color32());
-    painter.rect_filled(p.cap_inner, 0.0, c.channel);
-    painter.rect_filled(p.cap_line, 0.0, menu_fill);
+    // Suhina's fader cap (mixer_controls.rs `fader_cap`): a black shadow, a face in the channel
+    // colour with light and dark trapezoid shoulders, a hairline outline, and a centre marker
+    // (dark rect + a 2 pt line) whose centre indicates the gain.
+    let px = 1.0 / m.ppp();
+    let face = Rgba::rgb(
+        c.channel.r() as f32 / 255.0,
+        c.channel.g() as f32 / 255.0,
+        c.channel.b() as f32 / 255.0,
+    );
+    let base = colors.control_fill;
+    let light = face.mix(colors.text_on(face), 0.32);
+    let dark = base.mix(Rgba::rgb(0.0, 0.0, 0.0), 0.55);
+    painter.rect_filled(
+        p.cap.translate(vec2(1.0, 2.0)),
+        3.0,
+        eframe::egui::Color32::from_black_alpha(100),
+    );
+    painter.rect_filled(p.cap, 2.0, face.to_color32());
+    let inner = p.cap.shrink(1.0);
+    let shoulder = 5.0;
+    painter.add(Shape::convex_polygon(
+        vec![
+            inner.left_top(),
+            inner.right_top(),
+            Pos2::new(inner.right() - 2.0, inner.top() + shoulder),
+            Pos2::new(inner.left() + 2.0, inner.top() + shoulder),
+        ],
+        light.to_color32(),
+        Stroke::NONE,
+    ));
+    painter.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(inner.left() + 2.0, inner.bottom() - shoulder),
+            Pos2::new(inner.right() - 2.0, inner.bottom() - shoulder),
+            inner.right_bottom(),
+            inner.left_bottom(),
+        ],
+        dark.to_color32(),
+        Stroke::NONE,
+    ));
+    painter.rect_stroke(p.cap, 2.0, Stroke::new(px, dark.to_color32()), eframe::egui::StrokeKind::Inside);
+    painter.rect_filled(p.cap_marker, 1.0, dark.to_color32());
+    painter.hline(
+        p.cap_marker.shrink(1.0).x_range(),
+        p.cap.center().y.round() + 0.5,
+        Stroke::new(2.0, colors.text_on(dark).to_color32()),
+    );
     response
 }
 
@@ -126,13 +169,12 @@ mod tests {
         );
         // The fill runs from the bottom to the value.
         assert_eq!(p.fill, p.track.with_min_y(p.track.center().y));
-        // Cap 1.25 × 1.875 U on the value; inner inset 2 px; the line 2 px tall, 8 px narrower.
+        // Cap 1.25 × 1.875 U on the value; the centre marker (cap width − 4 pt) × 5 pt.
         let at = p.track.center();
         assert_eq!(p.cap, Rect::from_center_size(at, vec2(1.25 * U, 1.875 * U)));
-        assert_eq!(p.cap_inner, p.cap.shrink(2.0));
         assert_eq!(
-            p.cap_line,
-            Rect::from_center_size(at, vec2(1.25 * U - 8.0, 2.0))
+            p.cap_marker,
+            Rect::from_center_size(at, vec2(1.25 * U - 4.0, 5.0))
         );
     }
 
@@ -183,22 +225,25 @@ mod tests {
         // Flush against the track's sides.
         assert_eq!(p.ticks[0].right(), tr.left());
         assert_eq!(p.ticks[1].left(), tr.right());
-        // Device pixels: 2 px inset on a ppp 2 screen is 1 point.
-        assert_eq!(p.cap_inner, p.cap.shrink(1.0));
+        // The centre marker is (cap width − 4 pt) × 5 pt, whatever the pixel density.
+        assert_eq!(
+            p.cap_marker,
+            Rect::from_center_size(p.cap.center(), vec2(p.cap.width() - 4.0, 5.0))
+        );
     }
 
     #[test]
     fn device_check_at_u_51() {
-        // At 60 % scale and 510 dpi (ppp 510 / 192 with the desktop boost), U = 51 px and t = 4 px, and the cap's inner
-        // rect is about 60 × 92 px. The parts are measured in device pixels (px = 1).
+        // At 60 % scale and 510 dpi (ppp 510 / 192 with the desktop boost), U = 51 px and t = 4 px, and the cap's centre
+        // marker is about 60 × 5 px. The parts are measured in device pixels (px = 1).
         let m = crate::metrics::Metrics::from_pixels_per_point(510.0 / 192.0, 60);
         let (u, t) = (m.u_px(), (m.t() * m.ppp()).round());
         assert_eq!((u, t), (51.0, 4.0));
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(0.6 * 4.0 * u, 10.0 * u));
-        let inner = parts(rect, UNITY, t, u, 1.0).cap_inner;
+        let marker = parts(rect, UNITY, t, u, 1.0).cap_marker;
         assert_eq!(
-            (inner.width().round(), inner.height().round()),
-            (60.0, 92.0)
+            (marker.width().round(), marker.height().round()),
+            (60.0, 5.0)
         );
     }
 }
