@@ -559,7 +559,7 @@ fn controls_and_labels_show_only_at_c_1() {
 }
 
 #[test]
-fn the_name_is_7_pt_left_after_its_type_icon_in_the_ink_that_reads_on_the_header_fill() {
+fn the_name_is_12_pt_left_after_its_type_icon_in_the_ink_that_reads_on_the_header_fill() {
     let mut rig = Rig::new(true);
     rig.song.channels[2].name = String::new();
     rig.song.add_channel(ChannelKind::EffectTrack);
