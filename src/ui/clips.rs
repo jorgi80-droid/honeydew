@@ -2405,18 +2405,28 @@ fn paint_clip(
         return;
     };
     let x = |i: u64| m.floor_px(axis.x(base + i as f64 * lp)).max(b.left());
+    // A looping clip's passes are marked by seams and top notches at their starts
+    // (Suhina's paint_clip), not by the small triangles this used to draw: a 1 px vertical
+    // line the full height of the clip in the body's ink at 50 %, and, when a pass is at
+    // least 64 pt wide, a shallow circular notch cut into the top edge (the window surface
+    // showing through, clipped to the clip so the grid above stays intact).
+    let pass_w = (lp / f64::from(PPQ)) * f64::from(axis.beat_w);
     for i in all.clone().filter(|&i| i >= 1) {
-        let (x, top) = (x(i), m.floor_px(b.top() + bar_h));
-        let points = vec![
-            pos2(x - 2.0 * t, top),
-            pos2(x + 2.0 * t, top),
-            pos2(x, top + 2.0 * t),
-        ];
-        body.add(egui::Shape::convex_polygon(
-            points,
-            bg.to_color32(),
-            Stroke::NONE,
-        ));
+        let x = x(i);
+        if x <= b.left() || x >= b.right() {
+            continue;
+        }
+        body.vline(
+            x,
+            b.top()..=b.bottom(),
+            Stroke::new(px, mix(body_color, ink, 0.5).to_color32()),
+        );
+        if pass_w < 64.0 {
+            continue;
+        }
+        let notch = 2.5_f32.min(pass_w as f32 * 0.012).min(b.height() * 0.1);
+        let clipped = body.with_clip_rect(body.clip_rect().intersect(b));
+        clipped.circle_filled(pos2(x, b.top() - notch * 0.5), notch, bg.to_color32());
     }
     let area = Rect::from_x_y_ranges(
         b.x_range(),
