@@ -57,6 +57,7 @@ pub enum FontSize {
     Pt12,
     Pt14,
     Pt16,
+    Pt7,
     Pt18,
     Pt64,
 }
@@ -70,6 +71,7 @@ impl FontSize {
             Self::Pt12 => 12.0,
             Self::Pt14 => 14.0,
             Self::Pt16 => 16.0,
+            Self::Pt7 => 7.0,
             Self::Pt18 => 18.0,
             Self::Pt64 => 64.0,
         }
