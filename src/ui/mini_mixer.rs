@@ -225,18 +225,14 @@ pub fn parts(
     let monitor_w = if tall { 32.0 } else { 24.0 };
     let master = kind == RowKind::Master;
     // The buttons' total width, with the sheet's gaps: 3 pt before the track-on toggle, 2 pt before
-    // the others. Cue sits between Solo and Arm, on every track but the master.
+    // the others. Cue sits between Solo and Arm, on every track but the master. The arm and monitor
+    // buttons keep their room whether the track has them or not, so the buttons stand in the same
+    // columns and the names start on one line down the track list (Suhina's newer header_layout.rs);
+    // a button the track lacks keeps its place and is not drawn.
     let buttons_w = if master {
         GAP_TRACK_ON + on + GAP_BTN + btn
     } else {
-        GAP_TRACK_ON
-            + on
-            + GAP_BTN
-            + btn
-            + GAP_BTN
-            + btn
-            + if flags.armable { GAP_BTN + btn } else { 0.0 }
-            + if flags.notes { GAP_BTN + monitor_w } else { 0.0 }
+        GAP_TRACK_ON + on + GAP_BTN + btn + GAP_BTN + btn + GAP_BTN + btn + GAP_BTN + monitor_w
     };
     // Name first where the volume still fits on the second line beside the buttons and the pan field.
     let name_first = tall
@@ -257,12 +253,10 @@ pub fn parts(
             items.push(Node::leaf(MUTE).w(u(on)).h(u(header_row)).ml(u(GAP_TRACK_ON)));
             items.push(Node::leaf(SOLO).w(u(btn)).h(u(header_row)).ml(u(GAP_BTN)));
             items.push(Node::leaf(CUE).w(u(btn)).h(u(header_row)).ml(u(GAP_BTN)));
-            if flags.armable {
-                items.push(Node::leaf(ARM).w(u(btn)).h(u(header_row)).ml(u(GAP_BTN)));
-            }
-            if flags.notes {
-                items.push(Node::leaf(MONITOR).w(u(monitor_w)).h(u(header_row)).ml(u(GAP_BTN)));
-            }
+            // The arm and monitor leaves are always placed, so the room is kept; strip() leaves a
+            // button the track lacks undrawn.
+            items.push(Node::leaf(ARM).w(u(btn)).h(u(header_row)).ml(u(GAP_BTN)));
+            items.push(Node::leaf(MONITOR).w(u(monitor_w)).h(u(header_row)).ml(u(GAP_BTN)));
         }
         items
     };
@@ -827,6 +821,9 @@ fn strip(
 ) {
     let (m, c) = (cx.m, &cx.theme.colors);
     let channel = row.channel;
+    // Whether this track has an arm and a monitor button; a leaf the track lacks keeps its place
+    // in the layout but is not drawn (Suhina's newer header_layout.rs).
+    let flags = header_flags(song, &row);
     // The sends to returns, with the return's letter for the tile and its file id for the param.
     let sends: Vec<(usize, i32, char)> = return_sends(song, channel)
         .into_iter()
@@ -992,6 +989,10 @@ fn strip(
                 }
             }
             ARM => {
+                // A button the track lacks keeps its place and is not drawn.
+                if !flags.armable {
+                    continue;
+                }
                 // Suhina's arm button: a ring with a dot, lit in the recording colours while armed.
                 let armed = file.record_armed;
                 let response = ui.interact(r, id, Sense::click());
@@ -1046,6 +1047,10 @@ fn strip(
                 }
             }
             MONITOR => {
+                // A button the track lacks keeps its place and is not drawn.
+                if !flags.notes {
+                    continue;
+                }
                 // Suhina's monitor button: its mode's name, lit in `control_active` while monitoring.
                 // Honeydew's monitoring is a flag, so the modes are `On` and `Off`.
                 let on = file.input_monitoring;

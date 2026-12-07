@@ -57,7 +57,11 @@ fn at_c_1_a_primary_row_is_two_lines_fold_and_name_then_buttons_volume_and_pan()
                 (MUTE, 37.0 / U, 67.0 / U),
                 (SOLO, 69.0 / U, 95.0 / U),
                 (CUE, 97.0 / U, 123.0 / U),
-                (LEVEL, 129.0 / U, 366.0 / U),
+                // The arm and monitor leaves keep their room even though this track has neither,
+                // so the buttons stand in the same columns down the track list.
+                (ARM, 125.0 / U, 151.0 / U),
+                (MONITOR, 153.0 / U, 185.0 / U),
+                (LEVEL, 191.0 / U, 366.0 / U),
                 (PAN, 370.0 / U, 410.0 / U),
             ],
             "ppp {ppp}"
